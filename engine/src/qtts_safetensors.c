@@ -165,6 +165,22 @@ static size_t dtype_size(qtts_dtype_t dtype)
     }
 }
 
+/* 顶层 "__metadata__":{...} 不是张量，必须跳过。
+ * HF / torch 导出的 safetensors 常带此项（Base 模型没有，CustomVoice 有），
+ * 早期实现把它当张量解析，因缺 dtype/shape/data_offsets 直接返回 EPARSE。 */
+static int try_skip_metadata(cursor_t* c)
+{
+    const char* save = c->at;
+    char* key = parse_string(c);
+    if (!key) { c->at = save; return 0; }
+    int is_meta = (strcmp(key, "__metadata__") == 0);
+    free(key);
+    if (!is_meta) { c->at = save; return 0; }
+    if (!take(c, ':')) { c->at = save; return 0; }
+    skip_value(c);
+    return 1;
+}
+
 /* Parse one tensor entry: "name":{"dtype":"BF16","shape":[...],"data_offsets":[a,b]} */
 static int parse_tensor(cursor_t* c, qtts_tensor_meta_t* meta)
 {
@@ -265,6 +281,12 @@ qtts_status_t qtts_safetensors_open(qtts_safetensors_t* out, const char* path)
             items = grown;
         }
         memset(&items[count], 0, sizeof(items[count]));
+        if (try_skip_metadata(&c)) {
+            skip_ws(&c);
+            if (c.at < c.end && *c.at == ',') { c.at++; continue; }
+            if (c.at < c.end && *c.at == '}') { c.at++; break; }
+            free(items); free(header); return QTTS_E_PARSE;
+        }
         if (!parse_tensor(&c, &items[count])) {
             free(items); free(header); return QTTS_E_PARSE;
         }

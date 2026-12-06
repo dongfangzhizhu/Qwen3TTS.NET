@@ -84,11 +84,18 @@ typedef struct {
 typedef struct {
     qtts_talker_cfg_t talker;
     qtts_talker_cfg_t predictor;
+    /* 语言 → codec 语言 token id（config.json 的 codec_language_id） */
+    struct { char name[24]; int id; } codec_language_id[16];
+    int n_codec_languages;
+    /* 预置音色名 → codec_embedding 行号（config.json 的 spk_id，CustomVoice 模型） */
+    struct { char name[24]; int id; } spk_id[64];
+    int n_spk_ids;
     /* codec 特殊 token（talker 词表内） */
     int codec_eos_token_id;
     int codec_pad_id;
     int codec_bos_id;
     int codec_nothink_id;
+    int codec_think_id;
     int codec_think_bos_id;
     int codec_think_eos_id;
     /* TTS 特殊 token（文本词表内，需经 text_projection 投影） */
@@ -108,6 +115,11 @@ typedef struct {
 } qtts_model_cfg_t;
 
 qtts_status_t qtts_config_load(qtts_model_cfg_t* out, const char* config_json_path);
+/* 语言名（不区分大小写）→ codec 语言 token id；无法识别时返回 -1，
+ * 调用方据此退化为 language=None 的 nothink 提示。 */
+int qtts_config_language_id(const qtts_model_cfg_t* cfg, const char* language);
+/* 预置音色名（不区分大小写）→ codec_embedding 行号；未找到返回 -1。 */
+int qtts_config_speaker_id(const qtts_model_cfg_t* cfg, const char* speaker);
 
 /* ---------------------------------------------------------------- gpu tensor */
 /* Device tensor: contiguous, row-major, owned by the engine. */

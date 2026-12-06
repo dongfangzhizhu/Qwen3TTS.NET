@@ -361,9 +361,9 @@ __global__ void qtts_kernel_rope_half(float* __restrict__ q,
     int half = head_dim >> 1;
     int head = blockIdx.y;              /* 0..n_heads-1 => q, 之后为 k */
     int tid = threadIdx.x;
+    if (head >= n_heads + n_kv_heads) return;   /* 越界保护，grid.y 正常即等于总数 */
     bool is_q = (head < n_heads);
     int slot = is_q ? head : (head - n_heads);
-    int heads = is_q ? n_heads : n_kv_heads;
     float* base = is_q ? q : k;
     size_t row = (size_t)slot * head_dim;
 

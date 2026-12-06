@@ -68,10 +68,16 @@ qtts_status_t qtts_config_load(qtts_model_cfg_t* out, const char* config_json_pa
 
     cJSON* root = cJSON_Parse(text);
     free(text);
-    if (!root) return QTTS_E_PARSE;
+    if (!root) {
+        fprintf(stderr, "[qtts_config] JSON 解析失败: %s\n", config_json_path);
+        return QTTS_E_PARSE;
+    }
 
     const cJSON* talker = cJSON_GetObjectItemCaseSensitive(root, "talker_config");
-    if (!talker || !cJSON_IsObject(talker)) { cJSON_Delete(root); return QTTS_E_PARSE; }
+    if (!talker || !cJSON_IsObject(talker)) {
+        fprintf(stderr, "[qtts_config] 缺少 talker_config 对象: %s\n", config_json_path);
+        cJSON_Delete(root); return QTTS_E_PARSE;
+    }
     load_talker_cfg(talker, &out->talker);
 
     const cJSON* pred = cJSON_GetObjectItemCaseSensitive(talker, "code_predictor_config");
@@ -90,12 +96,46 @@ qtts_status_t qtts_config_load(qtts_model_cfg_t* out, const char* config_json_pa
     out->codec_pad_id = get_int(talker, "codec_pad_id", 2148);
     out->codec_bos_id = get_int(talker, "codec_bos_id", 2149);
     out->codec_nothink_id = get_int(talker, "codec_nothink_id", 2155);
+    out->codec_think_id = get_int(talker, "codec_think_id", 2154);
     out->codec_think_bos_id = get_int(talker, "codec_think_bos_id", 2156);
     out->codec_think_eos_id = get_int(talker, "codec_think_eos_id", 2157);
+
+    /* codec_language_id: {"chinese": 2055, ...} —— 语言名小写，id 为 codec 侧 token */
+    out->n_codec_languages = 0;
+    {
+        const cJSON* langs = cJSON_GetObjectItemCaseSensitive(talker, "codec_language_id");
+        if (langs && cJSON_IsObject(langs)) {
+            const cJSON* it = NULL;
+            cJSON_ArrayForEach(it, langs) {
+                if (out->n_codec_languages >= 16) break;
+                if (!cJSON_IsNumber(it) || !it->string) continue;
+                int k = out->n_codec_languages++;
+                snprintf(out->codec_language_id[k].name,
+                         sizeof(out->codec_language_id[k].name), "%s", it->string);
+                out->codec_language_id[k].id = (int)it->valuedouble;
+            }
+        }
+    }
     /* TTS 特殊 token 位于 config.json 顶层，不在 talker_config 内 */
     out->tts_bos_token_id = get_int(root, "tts_bos_token_id", 151672);
     out->tts_eos_token_id = get_int(root, "tts_eos_token_id", 151673);
     out->tts_pad_token_id = get_int(root, "tts_pad_token_id", 151671);
+    /* spk_id: {"serena": 3066, ...} —— 预置音色名到 codec_embedding 行号 */
+    out->n_spk_ids = 0;
+    {
+        const cJSON* spk_ids = cJSON_GetObjectItemCaseSensitive(talker, "spk_id");
+        if (spk_ids && cJSON_IsObject(spk_ids)) {
+            const cJSON* it = NULL;
+            cJSON_ArrayForEach(it, spk_ids) {
+                if (out->n_spk_ids >= 64) break;
+                if (!cJSON_IsNumber(it) || !it->string) continue;
+                int k = out->n_spk_ids++;
+                snprintf(out->spk_id[k].name, sizeof(out->spk_id[k].name), "%s", it->string);
+                out->spk_id[k].id = (int)it->valuedouble;
+            }
+        }
+    }
+
     /* chat template 边界 token 位于 config.json 顶层 */
     out->im_start_token_id = get_int(root, "im_start_token_id", 151644);
     out->im_end_token_id = get_int(root, "im_end_token_id", 151645);
@@ -116,6 +156,42 @@ qtts_status_t qtts_config_load(qtts_model_cfg_t* out, const char* config_json_pa
 
     cJSON_Delete(root);
     return QTTS_OK;
+}
+
+int qtts_config_language_id(const qtts_model_cfg_t* cfg, const char* language)
+{
+    if (!cfg || !language || !*language) return -1;
+    for (int i = 0; i < cfg->n_codec_languages; ++i) {
+        const char* a = cfg->codec_language_id[i].name;
+        const char* b = language;
+        int eq = 1;
+        while (*a && *b) {
+            char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+            char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+            if (ca != cb) { eq = 0; break; }
+            ++a; ++b;
+        }
+        if (eq && *a == '\0' && *b == '\0') return cfg->codec_language_id[i].id;
+    }
+    return -1;
+}
+
+int qtts_config_speaker_id(const qtts_model_cfg_t* cfg, const char* speaker)
+{
+    if (!cfg || !speaker || !*speaker) return -1;
+    for (int i = 0; i < cfg->n_spk_ids; ++i) {
+        const char* a = cfg->spk_id[i].name;
+        const char* b = speaker;
+        int eq = 1;
+        while (*a && *b) {
+            char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+            char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+            if (ca != cb) { eq = 0; break; }
+            ++a; ++b;
+        }
+        if (eq && *a == '\0' && *b == '\0') return cfg->spk_id[i].id;
+    }
+    return -1;
 }
 
 const char* qtts_status_name(qtts_status_t status)

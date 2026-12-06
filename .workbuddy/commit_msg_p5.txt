@@ -1,0 +1,35 @@
+P5: 修复 CustomVoice 加载 EPARSE，验证 speaker 分支与全长 codec 对齐
+
+根因（实测）：
+- CustomVoice / VoiceDesign 的 model.safetensors header 首项是
+  "__metadata__":{"format":"pt"}，而 Base 没有。手写 header 解析器把它
+  当作张量条目解析，因缺少 dtype/shape/data_offsets 直接返回 0，
+  最终表现为 qtts_create 返回 EPARSE。
+- 现象误导：config.json 本身合法（Python json 校验通过）、header 长度
+  49840 远小于 16MB 上限、talker_config 存在，所以前几轮都排不到点上。
+
+改动：
+1. engine/src/qtts_safetensors.c
+   - 新增 try_skip_metadata()：顶层 "__metadata__" 键先解析键名比对，
+     命中则吞掉 ':' 与 value，不登记为张量；未命中则回退游标。
+   - qtts_safetensors_open() 主循环在 parse_tensor 前调用该函数。
+2. engine/src/qtts_config.c
+   - 两个 QTTS_E_PARSE 返回点补 stderr 诊断，区分「JSON 解析失败」
+     与「缺少 talker_config」，避免下次再从 EPARSE 盲猜。
+3. engine/src/qtts_kernels.cu
+   - qtts_kernel_rope_half 删除未使用的局部 heads，改为用
+     n_heads + n_kv_heads 做 head 越界保护，编译告警清零。
+4. 配套校验工具（工作区根目录，不进运行时）
+   - .ref_talker.py：MAX_FRAMES 改由 QTTS_REF_MAX_FRAMES 控制。
+   - .parity_codes.py：max_new_tokens 改由 QTTS_PARITY_MAX_NEW 控制。
+   - .synth_probe.py：新增，输出时长/RMS/前后静音/0.5s 包络。
+
+验证（RTX 4090 / CUDA 13.3 / MSVC 14.51）：
+- CustomVoice + speaker=serena，5 帧：EXACT_MATCH=True，
+  prompt/PAST/LOGITS 全部 corr=1.000000。
+- 全长 94 帧 × 16 组 = 1504 token 逐 token 相同，EXACT_MATCH=True。
+- 长文本合成：7.52s / 24000Hz / RMS 0.0471 / lead_silence 0.090s，
+  此前 Base 路径的 5.2s 前导静音消失。
+  结论确认：Base 模型只用于 voice clone，纯文本 TTS 必须走
+  CustomVoice(+speaker) 或 VoiceDesign(+instruct)。
+- 编译告警 0 条。

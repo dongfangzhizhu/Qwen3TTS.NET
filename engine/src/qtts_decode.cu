@@ -378,6 +378,7 @@ static qtts_status_t codec_embed_row(qtts_decode_ctx_t* ctx, int token_id, float
 
 qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
                                        const int* ids, int n_ids,
+                                       int language_id, int speaker_id,
                                        const float** out_embeds, int* out_positions)
 {
     if (!ctx || !ids || !out_embeds || !out_positions) return QTTS_E_INVALID_ARG;
@@ -386,8 +387,16 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
 
     /* 模板：<im_start><assistant>\n | 正文 T 个 | <im_end>\n<im_start><assistant>\n */
     const int n_text = n_ids - 8;
-    const int n_pos = n_text + 9;
-    if (n_text <= 0 || n_pos > QTTS_PROMPT_CAP) return QTTS_E_INVALID_ARG;
+    if (n_text <= 0) return QTTS_E_INVALID_ARG;
+
+    /* codec 提示段：语义 token（language=None 时 3 个否则 4 个）
+     * + 可选预置音色 1 个 + codec_pad 1 个 */
+    const int has_lang = (language_id >= 0);
+    const int has_spk = (speaker_id >= 0);
+    const int segB = (has_lang ? 4 : 3) + (has_spk ? 1 : 0) + 1;
+    const int text_off = 3 + segB;          /* 正文段起始位置 */
+    const int n_pos = text_off + (n_text + 1) + 1;
+    if (n_pos > QTTS_PROMPT_CAP) return QTTS_E_INVALID_ARG;
 
     qtts_status_t st;
     /* specials = [tts_bos, tts_eos, tts_pad]，均经 text_projection */
@@ -397,22 +406,35 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
     /* A. 角色前缀 3 个位置 */
     if ((st = text_project(ctx, ids, 3, ctx->prompt_embeds)) != QTTS_OK) return st;
 
-    /* B. codec 提示 4 个位置：tts_pad*3 + tts_bos，叠加 [nothink, think_bos, think_eos, codec_pad] */
+    /* B. codec 提示段：语义 token 与 tts 占位 embedding 相加 */
     {
-        int cids[4] = { mcfg->codec_nothink_id, mcfg->codec_think_bos_id,
-                        mcfg->codec_think_eos_id, mcfg->codec_pad_id };
+        int cids[8];
+        int n_sem = 0;
+        if (has_lang) {
+            cids[n_sem++] = mcfg->codec_think_id;
+            cids[n_sem++] = mcfg->codec_think_bos_id;
+            cids[n_sem++] = language_id;
+            cids[n_sem++] = mcfg->codec_think_eos_id;
+        } else {
+            cids[n_sem++] = mcfg->codec_nothink_id;
+            cids[n_sem++] = mcfg->codec_think_bos_id;
+            cids[n_sem++] = mcfg->codec_think_eos_id;
+        }
+        if (has_spk) cids[n_sem++] = speaker_id;  /* 预置音色：codec_embedding 的一行 */
+        cids[n_sem++] = mcfg->codec_pad_id;       /* 最后一个位置配 tts_bos */
         if ((st = gather_rows(ctx, qtts_model_codec_embedding(ctx->model),
-                              mcfg->talker.vocab_size, H, cids, 4, ctx->tmp_a)) != QTTS_OK) return st;
-        for (int i = 0; i < 3; ++i)
+                              mcfg->talker.vocab_size, H, cids, segB, ctx->tmp_a)) != QTTS_OK) return st;
+
+        for (int i = 0; i < segB - 1; ++i)
             CUDA_CHECK(cudaMemcpyAsync(ctx->tmp_b + (size_t)i * H, ctx->specials + 2 * H,
                                        (size_t)H * sizeof(float),
                                        cudaMemcpyDeviceToDevice, ctx->stream), "pad copy");
-        CUDA_CHECK(cudaMemcpyAsync(ctx->tmp_b + 3 * (size_t)H, ctx->specials,
+        CUDA_CHECK(cudaMemcpyAsync(ctx->tmp_b + (size_t)(segB - 1) * H, ctx->specials,
                                    (size_t)H * sizeof(float),
                                    cudaMemcpyDeviceToDevice, ctx->stream), "bos copy");
-        qtts_gpu_add_inplace(ctx->tmp_a, ctx->tmp_b, 4 * H, ctx->stream);
+        qtts_gpu_add_inplace(ctx->tmp_a, ctx->tmp_b, segB * H, ctx->stream);
         CUDA_CHECK(cudaMemcpyAsync(ctx->prompt_embeds + 3 * (size_t)H, ctx->tmp_a,
-                                   (size_t)4 * H * sizeof(float),
+                                   (size_t)segB * H * sizeof(float),
                                    cudaMemcpyDeviceToDevice, ctx->stream), "seg B");
     }
 
@@ -425,7 +447,7 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
         if ((st = codec_embed_row(ctx, mcfg->codec_pad_id, ctx->tmp_b)) != QTTS_OK) return st;
         for (int i = 0; i <= n_text; ++i)
             qtts_gpu_add_inplace(ctx->tmp_a + (size_t)i * H, ctx->tmp_b, H, ctx->stream);
-        CUDA_CHECK(cudaMemcpyAsync(ctx->prompt_embeds + 7 * (size_t)H, ctx->tmp_a,
+        CUDA_CHECK(cudaMemcpyAsync(ctx->prompt_embeds + (size_t)text_off * H, ctx->tmp_a,
                                    (size_t)(n_text + 1) * H * sizeof(float),
                                    cudaMemcpyDeviceToDevice, ctx->stream), "seg C");
     }
@@ -434,7 +456,7 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
     {
         if ((st = codec_embed_row(ctx, mcfg->codec_bos_id, ctx->tmp_a)) != QTTS_OK) return st;
         qtts_gpu_add_inplace(ctx->tmp_a, ctx->specials + 2 * H, H, ctx->stream);
-        CUDA_CHECK(cudaMemcpyAsync(ctx->prompt_embeds + (size_t)(8 + n_text) * H, ctx->tmp_a,
+        CUDA_CHECK(cudaMemcpyAsync(ctx->prompt_embeds + (size_t)(n_pos - 1) * H, ctx->tmp_a,
                                    (size_t)H * sizeof(float),
                                    cudaMemcpyDeviceToDevice, ctx->stream), "seg D");
     }

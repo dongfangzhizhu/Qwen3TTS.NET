@@ -26,9 +26,13 @@ const char* qtts_decode_last_error(qtts_decode_ctx_t* ctx);
 
 /* 构造 talker 的 prompt embedding 矩阵（设备端 [n_pos, hidden] 行主序）。
  * ids 为完整 chat template token 序列：3 个前缀 + 正文 + 5 个后缀。
+ * language_id >= 0 时走带语言 id 的 think 提示（5 个 codec 位置），
+ * 否则走 language=None 的 nothink 提示（4 个）。
+ * speaker_id >= 0 时在 codec 提示段插入一个预置音色位置（CustomVoice 模型）。
  * 成功时 *out_embeds 指向引擎内部缓冲区，生命周期到 ctx 销毁。 */
 qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
                                        const int* ids, int n_ids,
+                                       int language_id, int speaker_id,
                                        const float** out_embeds,
                                        int* out_positions);
 

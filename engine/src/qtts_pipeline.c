@@ -94,7 +94,10 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
 
     const float* embeds = NULL;
     int n_pos = 0;
-    st = qtts_decode_build_prompt(ctx, ids, n_ids, &embeds, &n_pos);
+    /* 指定语言/音色时分别走带语言 id 的 think 提示与预置音色位置 */
+    const int lang_id = qtts_config_language_id(cfg, req->language);
+    const int spk_id = qtts_config_speaker_id(cfg, req->speaker);
+    st = qtts_decode_build_prompt(ctx, ids, n_ids, lang_id, spk_id, &embeds, &n_pos);
     if (st != QTTS_OK) { qtts_decode_ctx_destroy(ctx); return st; }
 
     int first = 0;
