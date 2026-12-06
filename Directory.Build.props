@@ -1,0 +1,28 @@
+<Project>
+
+  <!--
+    统一的版本与包元数据。
+    发布时由 CI 传 -p:Version=<x.y.z> 覆盖；本地构建沿用下面的默认值。
+    版本号一处定义，Qwen3TTS / Qwen3TTS.Native 与 native 库的 qtts_version() 保持同步
+    （native 侧字符串在 native/src/qtts_native.c 里，改动时一起改）。
+  -->
+  <PropertyGroup>
+    <Version Condition="'$(Version)' == ''">0.1.0</Version>
+    <Authors>dongfangzhizhu</Authors>
+    <Company>Qwen3TTS.NET</Company>
+    <Product>Qwen3TTS.NET</Product>
+    <RepositoryUrl>https://github.com/dongfangzhizhu/Qwen3TTS.NET</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/dongfangzhizhu/Qwen3TTS.NET</PackageProjectUrl>
+    <PackageTags>tts;qwen3;text-to-speech;cuda;native;voice-clone</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <IncludeSymbols>false</IncludeSymbols>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <!-- 仓库根，pack 时用来拼 native 运行库路径 -->
+    <RepoRoot>$(MSBuildThisFileDirectory)</RepoRoot>
+  </PropertyGroup>
+
+</Project>

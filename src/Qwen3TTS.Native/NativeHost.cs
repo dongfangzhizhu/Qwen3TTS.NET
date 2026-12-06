@@ -188,6 +188,8 @@ public sealed class NativeHost : IDisposable
         {
             Path.Combine(AppContext.BaseDirectory, "native", rid, fileName),
             Path.Combine(AppContext.BaseDirectory, "native", legacyRid, fileName),
+            // NuGet 包布局：runtimes/<rid>/native/...，SDK 会原样拷到输出目录
+            Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", fileName),
             Path.Combine(AppContext.BaseDirectory, fileName),
         };
 

@@ -4,8 +4,39 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
+
+    <!-- 对外只发一个包：Qwen3TTS。含托管层 + Qwen3TTS.Native 程序集 + 双平台原生库。 -->
+    <PackageId>Qwen3TTS</PackageId>
+    <Description>Qwen3-TTS 的纯 C/CUDA 原生推理引擎与 .NET 封装（不依赖 Python）。支持预置音色、指令式音色设计与参考音频音色复制，Windows/Linux 双平台。</Description>
+    <IsPackable>true</IsPackable>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Qwen3TTS.Native/Qwen3TTS.Native.csproj" />
+  </ItemGroup>
+
+  <!--
+    ProjectReference 的程序集默认不会进包。NuGet 官方做法是用
+    TargetsForTfmSpecificBuildOutput 把「参考项目的本地拷贝」塞进 BuildOutputInPackage。
+  -->
+  <PropertyGroup>
+    <TargetsForTfmSpecificBuildOutput>
+      $(TargetsForTfmSpecificBuildOutput);IncludeProjectReferenceAssemblies
+    </TargetsForTfmSpecificBuildOutput>
+  </PropertyGroup>
+  <Target Name="IncludeProjectReferenceAssemblies" DependsOnTargets="BuildOnlySettings;ResolveReferences">
+    <ItemGroup>
+      <BuildOutputInPackage Include="@(ReferenceCopyLocalPaths->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference'))" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <!-- 原生库按 NuGet RID 布局放。本机只构建了对应平台时，缺的那个自然跳过。 -->
+    <None Include="$(RepoRoot)artifacts/native/Windows-AMD64/Qwen3TTSNative.dll"
+          Condition="Exists('$(RepoRoot)artifacts/native/Windows-AMD64/Qwen3TTSNative.dll')"
+          Pack="true" PackagePath="runtimes/win-x64/native/" Visible="false" />
+    <None Include="$(RepoRoot)artifacts/native/Linux-x86_64/libQwen3TTSNative.so"
+          Condition="Exists('$(RepoRoot)artifacts/native/Linux-x86_64/libQwen3TTSNative.so')"
+          Pack="true" PackagePath="runtimes/linux-x64/native/" Visible="false" />
+    <None Include="$(RepoRoot)README.md" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>
 </Project>

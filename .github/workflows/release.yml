@@ -1,0 +1,167 @@
+name: release
+
+# 发布 NuGet 包（Trusted Publishing / OIDC，无长期 API Key）。
+#
+# 触发：
+#   - push tag  v*        → 版本号取自 tag（v0.2.0 → 0.2.0）
+#   - workflow_dispatch   → 手工指定版本号
+#
+# nuget.org 端需要预先配置 Trusted Publishing 策略，字段与下面严格对应：
+#   Repository Owner : dongfangzhizhu
+#   Repository       : Qwen3TTS.NET
+#   Workflow File    : release.yml
+#   Environment      : release
+# 只需要一个 secret：NUGET_USER（nuget.org 上的用户名，不是邮箱）。
+# 凭据由 NuGet/login 临时换取，有效期很短，不落库。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '要发布的版本号（例如 0.2.0）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  DOTNET_VERSION: '10.0.x'
+  # 必须与本地验证时用的 Toolkit 一致（本机 V13.3.33）。
+  # 包里的原生库链接的是这个版本的 cudart/cublas，换版本用户侧也要跟着换。
+  CUDA_VERSION: '13.3.0'
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  # ---------------------------------------------------------------- 原生库
+  native:
+    name: native (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: scripts/build-native-windows.ps1
+            artifact: native-win-x64
+            outdir: artifacts/native/Windows-AMD64
+          - os: ubuntu-latest
+            script: scripts/build-native-linux.sh
+            artifact: native-linux-x64
+            outdir: artifacts/native/Linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # CUDA 只用于编译：运行时依赖 nvidia 驱动，CI 机器没有 GPU 也能出包。
+      - name: Install CUDA Toolkit
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: ${{ env.CUDA_VERSION }}
+          method: 'local'
+          linux-local-args: '["--toolkit"]'
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      # Windows 用 PowerShell 5.1 + BOM 编码的脚本；-Clean 保证不残留旧对象。
+      - name: Build native (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./${{ matrix.script }} -Clean
+
+      - name: Build native (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash ./${{ matrix.script }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.outdir }}/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------- 打包并发布
+  publish:
+    name: pack & publish
+    needs: native
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      # 两平台产物还原到 csproj 里约定的相对路径
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-win-x64
+          path: artifacts/native/Windows-AMD64
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-linux-x64
+          path: artifacts/native/Linux-x86_64
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V="${{ inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "版本号: $V"
+
+      - name: Pack
+        run: >
+          dotnet pack src/Qwen3TTS.Core/Qwen3TTS.Core.csproj
+          -c Release -o nupkg
+          -p:Version=${{ steps.ver.outputs.version }}
+          -p:ContinuousIntegrationBuild=true
+
+      # 确认两个平台的原生库都进了包，避免发出半残包
+      - name: Verify package contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, zipfile, sys
+          path = glob.glob('nupkg/*.nupkg')[0]
+          names = zipfile.ZipFile(path).namelist()
+          required = [
+              'runtimes/win-x64/native/Qwen3TTSNative.dll',
+              'runtimes/linux-x64/native/libQwen3TTSNative.so',
+              'lib/net10.0/Qwen3TTS.Core.dll',
+              'lib/net10.0/Qwen3TTS.Native.dll',
+          ]
+          missing = [r for r in required if r not in names]
+          for n in sorted(names):
+              print(n)
+          if missing:
+              print('缺少以下条目: ' + ', '.join(missing), file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: NuGet login (OIDC → 临时 API Key)
+        id: nuget_login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Push to nuget.org
+        run: >
+          dotnet nuget push nupkg/*.nupkg
+          --api-key ${{ steps.nuget_login.outputs.NUGET_API_KEY }}
+          --source https://api.nuget.org/v3/index.json
+          --skip-duplicate
