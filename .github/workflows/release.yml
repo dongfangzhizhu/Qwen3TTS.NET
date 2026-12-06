@@ -45,7 +45,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          # 为什么不用 windows-latest：该标签已指向 windows-2025 / VS 2026 镜像，
+          # 实测 CUDA 13.3 的 cudafe++ 在那个镜像上必崩（0xC0000005），
+          # 三个 MSVC 工具集（14.29 / 14.44 / 14.52）全部复现，与本机可用的
+          # 14.51 无关 → 属镜像级问题。windows-2022 上只装 VS2022，稳定。
+          - os: windows-2022
             script: scripts/build-native-windows.ps1
             artifact: native-win-x64
             outdir: artifacts/native/Windows-AMD64
