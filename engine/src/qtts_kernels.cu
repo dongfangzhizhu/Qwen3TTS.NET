@@ -312,6 +312,13 @@ __global__ void qtts_kernel_mark_seen(unsigned char* __restrict__ seen, int toke
     seen[token] = 1;
 }
 
+/* 设备端 token 版：token 由采样结果直接写在显存里，无需回主机。 */
+__global__ void qtts_kernel_mark_seen_dev(unsigned char* __restrict__ seen,
+                                          const int* __restrict__ dev_token)
+{
+    seen[*dev_token] = 1;
+}
+
 /* --------------------------------------------------------------- sample */
 /* 单 block 内的 bitonic sort + top-k/top-p 核采样。
  * 词表最大 3072，按 4096 补齐；keys/idx 各 4096 项放共享内存（32 KB）。 */
@@ -327,7 +334,8 @@ __device__ __forceinline__ uint64_t splitmix64(uint64_t x)
 
 __global__ void qtts_kernel_sample(const float* __restrict__ logits, int vocab,
                                    float inv_temp, int top_k, float top_p,
-                                   uint64_t seed, int* __restrict__ out_token)
+                                   uint64_t seed, uint64_t* __restrict__ seed_state,
+                                   int* __restrict__ out_token)
 {
     __shared__ float vbuf[QTTS_SAMPLE_PAD];
     __shared__ int ibuf[QTTS_SAMPLE_PAD];
@@ -379,8 +387,12 @@ __global__ void qtts_kernel_sample(const float* __restrict__ logits, int vocab,
     }
     if (n_keep < 1) n_keep = 1;
 
-    /* 在保留集合内做多项式采样 */
-    double r = (double)(splitmix64(seed) >> 11) * (1.0 / 9007199254740992.0);
+    /* 在保留集合内做多项式采样。
+     * seed_state 非空时从显存计数器取种子并原子推进：CUDA graph 内不能带主机参数，
+     * 靠这个计数器让每次 replay 都拿到不同的随机数序列。 */
+    uint64_t s = seed;
+    if (seed_state) s = atomicAdd((unsigned long long*)seed_state, 0x9E3779B97F4A7C15ULL);
+    double r = (double)(splitmix64(s) >> 11) * (1.0 / 9007199254740992.0);
     double target = r * acc;   /* acc 恰为 n_keep 项的累计概率 */
     double c = 0.0;
     int pick = ibuf[n_keep - 1];
@@ -430,7 +442,19 @@ qtts_status_t qtts_gpu_sample(const float* logits, int vocab, float temperature,
     if (temperature <= 0.0f) return qtts_gpu_argmax(logits, vocab, out, stream);
     if (vocab > QTTS_SAMPLE_PAD) return QTTS_E_INVALID_ARG;
     qtts_kernel_sample<<<1, 512, 0, stream>>>(logits, vocab, 1.0f / temperature,
-                                              top_k, top_p, seed, out);
+                                              top_k, top_p, seed, nullptr, out);
+    return QTTS_OK;
+}
+
+/* 同上，但种子来自显存计数器：可被 CUDA graph 捕获后重复 replay 而不重复随机数。 */
+qtts_status_t qtts_gpu_sample_dev(const float* logits, int vocab, float temperature,
+                                  int top_k, float top_p, uint64_t* seed_state,
+                                  int* out, cudaStream_t stream)
+{
+    if (temperature <= 0.0f) return qtts_gpu_argmax(logits, vocab, out, stream);
+    if (vocab > QTTS_SAMPLE_PAD) return QTTS_E_INVALID_ARG;
+    qtts_kernel_sample<<<1, 512, 0, stream>>>(logits, vocab, 1.0f / temperature,
+                                              top_k, top_p, 0u, seed_state, out);
     return QTTS_OK;
 }
 
@@ -446,6 +470,11 @@ void qtts_gpu_rep_penalty(float* logits, int vocab, const unsigned char* seen,
 void qtts_gpu_mark_seen(unsigned char* seen, int token, cudaStream_t stream)
 {
     qtts_kernel_mark_seen<<<1, 1, 0, stream>>>(seen, token);
+}
+
+void qtts_gpu_mark_seen_dev(unsigned char* seen, const int* dev_token, cudaStream_t stream)
+{
+    qtts_kernel_mark_seen_dev<<<1, 1, 0, stream>>>(seen, dev_token);
 }
 
 qtts_status_t qtts_gpu_gqa_decode(
@@ -476,15 +505,81 @@ __global__ void qtts_kernel_gather_row(const float* __restrict__ table,
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < hidden) dst[i] = table[(size_t)token_id * hidden + i];
 }
+
+/* BF16 驻留的 embedding 表：bf16→f32 是精确扩展，取一行到 FP32 工作区。 */
+__global__ void qtts_kernel_gather_row_bf16(const uint16_t* __restrict__ table,
+                                            float* __restrict__ dst, int hidden,
+                                            int token_id)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < hidden) {
+        uint32_t bits = (uint32_t)table[(size_t)token_id * hidden + i] << 16;
+        dst[i] = __int_as_float((int)bits);
+    }
+}
+
+/* dtype 感知版：按表的实际存储类型取行。embedding 表按 BF16 驻留能省一半显存，
+ * 必须用这个入口；按 float* 强转读 BF16 表只会拿到错位字节。 */
+qtts_status_t qtts_gpu_copy_embedding_row_dt(const void* table, int dtype, int vocab,
+                                             int hidden, int token_id, float* dst,
+                                             cudaStream_t stream)
+{
+    (void)vocab;
+    if (!table || !dst || token_id < 0) return QTTS_E_INVALID_ARG;
+    int threads = 256;
+    int blocks = (hidden + threads - 1) / threads;
+    if (dtype == (int)QTTS_DTYPE_BF16)
+        qtts_kernel_gather_row_bf16<<<blocks, threads, 0, stream>>>(
+            (const uint16_t*)table, dst, hidden, token_id);
+    else
+        qtts_kernel_gather_row<<<blocks, threads, 0, stream>>>(
+            (const float*)table, dst, hidden, token_id);
+    return QTTS_OK;
+}
+
 qtts_status_t qtts_gpu_copy_embedding_row(const float* embedding, int vocab,
                                           int hidden, int token_id, float* dst,
                                           cudaStream_t stream)
 {
+    return qtts_gpu_copy_embedding_row_dt(embedding, (int)QTTS_DTYPE_F32, vocab,
+                                          hidden, token_id, dst, stream);
+}
+
+/* 设备端 token 版：token 就是上一组采样的结果，留在显存里不回主机，
+ * 这样逐组生成不必每步同步一次（WDDM 下单次同步代价可达数百微秒）。 */
+__global__ void qtts_kernel_gather_row_dev(const float* __restrict__ table,
+                                           float* __restrict__ dst, int hidden,
+                                           const int* __restrict__ dev_token)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < hidden) dst[i] = table[(size_t)(*dev_token) * hidden + i];
+}
+
+__global__ void qtts_kernel_gather_row_bf16_dev(const uint16_t* __restrict__ table,
+                                                float* __restrict__ dst, int hidden,
+                                                const int* __restrict__ dev_token)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < hidden) {
+        uint32_t bits = (uint32_t)table[(size_t)(*dev_token) * hidden + i] << 16;
+        dst[i] = __int_as_float((int)bits);
+    }
+}
+
+qtts_status_t qtts_gpu_copy_embedding_row_dev(const void* table, int dtype, int vocab,
+                                              int hidden, const int* dev_token, float* dst,
+                                              cudaStream_t stream)
+{
     (void)vocab;
-    if (!embedding || !dst || token_id < 0) return QTTS_E_INVALID_ARG;
+    if (!table || !dst || !dev_token) return QTTS_E_INVALID_ARG;
     int threads = 256;
     int blocks = (hidden + threads - 1) / threads;
-    qtts_kernel_gather_row<<<blocks, threads, 0, stream>>>(embedding, dst, hidden, token_id);
+    if (dtype == (int)QTTS_DTYPE_BF16)
+        qtts_kernel_gather_row_bf16_dev<<<blocks, threads, 0, stream>>>(
+            (const uint16_t*)table, dst, hidden, dev_token);
+    else
+        qtts_kernel_gather_row_dev<<<blocks, threads, 0, stream>>>(
+            (const float*)table, dst, hidden, dev_token);
     return QTTS_OK;
 }
 

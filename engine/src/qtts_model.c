@@ -66,19 +66,53 @@ static void free_layer(qtts_gpu_t* gpu, qtts_layer_t* layer)
     qtts_gpu_tensor_free(gpu, &layer->post_norm);
 }
 
+/* 矩阵权重按 BF16 驻留：safetensors 里本来就是 BF16，bf16→f32 扩展是精确的，
+ * 因此数值与上游完全一致；而每帧 decode 都要把权重整体读一遍，
+ * 保持 BF16 直接把权重带宽减半（FP32 下每帧约 12 GB）。
+ * 小向量（norm / bias）仍是 FP32，量级可以忽略。
+ *
+ * 诊断开关：QTTS_WEIGHT_F32=1 时退回 FP32 驻留（显存翻倍、带宽翻倍），
+ * 用于在同一份二进制上做 FP32/BF16 逐 token 轨迹对拍，非调试场景不要开。 */
+static int weight_prefer_f32(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        const char* env = getenv("QTTS_WEIGHT_F32");
+        cached = (env && *env && *env != '0') ? 1 : 0;
+    }
+    return cached;
+}
+
+#define LOAD_TENSOR_BF16(field, fmt, ...)                                   \
+    do {                                                                    \
+        char qtts_name[256];                                                \
+        snprintf(qtts_name, sizeof(qtts_name), fmt, ##__VA_ARGS__);         \
+        qtts_status_t qtts_st_ = qtts_gpu_upload(model->gpu, &field,        \
+                                                  &model->st, qtts_name,     \
+                                                  weight_prefer_f32()        \
+                                                  ? QTTS_DTYPE_F32           \
+                                                  : QTTS_DTYPE_BF16);        \
+        if (qtts_st_ != QTTS_OK) {                                          \
+            if (err_name && err_size)                                       \
+                snprintf(err_name, err_size, "%s", qtts_name);              \
+            status = qtts_st_;                                              \
+            goto fail;                                                      \
+        }                                                                   \
+    } while (0)
+
 static qtts_status_t load_layer(qtts_model_t* model, qtts_layer_t* layer,
                                 const char* prefix, char* err_name, size_t err_size)
 {
     qtts_status_t status = QTTS_OK;
-    LOAD_TENSOR(layer->q_proj, "%s.self_attn.q_proj.weight", prefix);
-    LOAD_TENSOR(layer->k_proj, "%s.self_attn.k_proj.weight", prefix);
-    LOAD_TENSOR(layer->v_proj, "%s.self_attn.v_proj.weight", prefix);
-    LOAD_TENSOR(layer->o_proj, "%s.self_attn.o_proj.weight", prefix);
+    LOAD_TENSOR_BF16(layer->q_proj, "%s.self_attn.q_proj.weight", prefix);
+    LOAD_TENSOR_BF16(layer->k_proj, "%s.self_attn.k_proj.weight", prefix);
+    LOAD_TENSOR_BF16(layer->v_proj, "%s.self_attn.v_proj.weight", prefix);
+    LOAD_TENSOR_BF16(layer->o_proj, "%s.self_attn.o_proj.weight", prefix);
     LOAD_TENSOR(layer->q_norm, "%s.self_attn.q_norm.weight", prefix);
     LOAD_TENSOR(layer->k_norm, "%s.self_attn.k_norm.weight", prefix);
-    LOAD_TENSOR(layer->gate_proj, "%s.mlp.gate_proj.weight", prefix);
-    LOAD_TENSOR(layer->up_proj, "%s.mlp.up_proj.weight", prefix);
-    LOAD_TENSOR(layer->down_proj, "%s.mlp.down_proj.weight", prefix);
+    LOAD_TENSOR_BF16(layer->gate_proj, "%s.mlp.gate_proj.weight", prefix);
+    LOAD_TENSOR_BF16(layer->up_proj, "%s.mlp.up_proj.weight", prefix);
+    LOAD_TENSOR_BF16(layer->down_proj, "%s.mlp.down_proj.weight", prefix);
     LOAD_TENSOR(layer->input_norm, "%s.input_layernorm.weight", prefix);
     LOAD_TENSOR(layer->post_norm, "%s.post_attention_layernorm.weight", prefix);
     return QTTS_OK;
@@ -150,11 +184,11 @@ qtts_status_t qtts_model_load(qtts_model_t** out, qtts_gpu_t* gpu, const char* m
         char name[160];
         snprintf(name, sizeof(name), "talker.code_predictor.lm_head.%d.weight", i);
         status = qtts_gpu_upload(model->gpu, &model->predictor_lm_head[i],
-                                 &model->st, name, QTTS_DTYPE_F32);
+                                 &model->st, name, QTTS_DTYPE_BF16);
         if (status != QTTS_OK) { snprintf(err_name, sizeof(err_name), "%s", name); goto fail; }
         snprintf(name, sizeof(name), "talker.code_predictor.model.codec_embedding.%d.weight", i);
         status = qtts_gpu_upload(model->gpu, &model->predictor_codec_embed[i],
-                                 &model->st, name, QTTS_DTYPE_F32);
+                                 &model->st, name, QTTS_DTYPE_BF16);
         if (status != QTTS_OK) { snprintf(err_name, sizeof(err_name), "%s", name); goto fail; }
     }
 

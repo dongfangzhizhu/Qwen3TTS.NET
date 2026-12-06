@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* ---------------------------------------------------------- chat template */
 /* 模板边界 token id 取自 config.json（im_start_token_id / im_end_token_id /
@@ -168,12 +169,16 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
     if (st != QTTS_OK) { qtts_decode_ctx_destroy(ctx); return st; }
 
     const int groups = cfg->talker.num_code_groups;
+    /* 逐帧路径下 predictor 段每帧约 1400 次内核提交，占了大半帧时间；
+     * 固化成 CUDA graph 后整段只需一次提交。建图失败则退回逐 kernel 路径。 */
+    qtts_decode_prepare_graph(ctx, groups);
     int max_frames = req->max_new_tokens > 0 ? req->max_new_tokens : 200;
     if (max_frames > 4096) max_frames = 4096;
     int* codes = (int*)malloc((size_t)max_frames * groups * sizeof(int));
     if (!codes) { qtts_decode_ctx_destroy(ctx); return QTTS_E_OOM; }
 
     int frames = 0;
+    clock_t t_frames = clock();
     for (int f = 0; f < max_frames; ++f) {
         int* row = codes + (size_t)f * groups;
         st = qtts_decode_frame(ctx, row, groups);
@@ -181,6 +186,7 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
         ++frames;
         if (row[0] == cfg->codec_eos_token_id) break;
     }
+    double frames_s = (double)(clock() - t_frames) / CLOCKS_PER_SEC;
     qtts_decode_ctx_destroy(ctx);
     if (st != QTTS_OK) { free(codes); return st; }
     if (frames <= 0) { free(codes); return QTTS_E_MODEL; }
@@ -190,7 +196,13 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
 
     float* samples = NULL;
     size_t ns = 0;
+    clock_t t_voc = clock();
     st = qtts_vocoder_decode(voc, codes, frames, &samples, &ns);
+    if (getenv("QTTS_PROFILE_TIME")) {
+        fprintf(stderr, "[profile] frames=%d frame_loop=%.3fs (%.2f ms/frame) vocoder=%.3fs\n",
+                frames, frames_s, frames > 0 ? frames_s * 1000.0 / frames : 0.0,
+                (double)(clock() - t_voc) / CLOCKS_PER_SEC);
+    }
     free(codes);
     if (st != QTTS_OK) return st;
     out->samples = samples;

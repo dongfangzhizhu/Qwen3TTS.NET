@@ -61,6 +61,11 @@ qtts_status_t qtts_decode_prefill(qtts_decode_ctx_t* ctx,
 qtts_status_t qtts_decode_frame(qtts_decode_ctx_t* ctx, int* out_codes,
                                 int n_groups);
 
+/* 把一帧内的 predictor 段固化成 CUDA graph（首帧前调用一次）。
+ * 该段每帧约 1400 次内核启动且位置/地址全固定，固化成图后整帧只提交一次。
+ * 建图失败不致命：调用方可以照常走逐 kernel 路径。 */
+qtts_status_t qtts_decode_prepare_graph(qtts_decode_ctx_t* ctx, int n_groups);
+
 #ifdef __cplusplus
 }
 #endif

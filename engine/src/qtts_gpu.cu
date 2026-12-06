@@ -111,6 +111,14 @@ qtts_status_t qtts_gpu_upload(qtts_gpu_t* gpu, qtts_device_tensor_t* dst,
     const qtts_tensor_meta_t* meta = qtts_safetensors_find(st, name);
     if (!meta) return QTTS_E_MODEL;
 
+    /* BF16 直传只接受本来就是 BF16 的源张量（bf16→bf16 是逐位拷贝）。
+     * FP32 源转 BF16 会引入舍入，权重路径上不允许，直接报不支持。 */
+    if (want_dtype == QTTS_DTYPE_BF16 && meta->dtype != QTTS_DTYPE_BF16) {
+        fprintf(stderr, "[qtts_gpu] %s: 期望 BF16 源，实际 dtype=%d\n",
+                name, (int)meta->dtype);
+        return QTTS_E_MODEL;
+    }
+
     size_t count = elem_count(meta);
     size_t elem_size = (want_dtype == QTTS_DTYPE_F32) ? 4 : 2;
     size_t bytes = count * elem_size;
