@@ -8,12 +8,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct {
-    qtts_device_tensor_t q_proj, k_proj, v_proj, o_proj, q_norm, k_norm;
-    qtts_device_tensor_t gate_proj, up_proj, down_proj;
-    qtts_device_tensor_t input_norm, post_norm;
-} qtts_layer_t;
-
 struct qtts_model_s {
     qtts_gpu_t* gpu;
     qtts_model_cfg_t cfg;
@@ -169,6 +163,28 @@ fail:
     qtts_model_free(model);
     return status;
 }
+
+const qtts_model_cfg_t* qtts_model_config(const qtts_model_t* model)
+{ return model ? &model->cfg : NULL; }
+const qtts_layer_t* qtts_model_talker_layer(const qtts_model_t* model, int index)
+{ return (model && model->talker_layers && index >= 0 &&
+          index < model->cfg.talker.num_hidden_layers) ? &model->talker_layers[index] : NULL; }
+const qtts_layer_t* qtts_model_predictor_layer(const qtts_model_t* model, int index)
+{ return (model && model->predictor_layers && index >= 0 &&
+          index < model->cfg.predictor.num_hidden_layers) ? &model->predictor_layers[index] : NULL; }
+const qtts_device_tensor_t* qtts_model_talker_norm(const qtts_model_t* model)
+{ return model ? &model->talker_norm : NULL; }
+const qtts_device_tensor_t* qtts_model_predictor_norm(const qtts_model_t* model)
+{ return model ? &model->predictor_norm : NULL; }
+const qtts_device_tensor_t* qtts_model_codec_head(const qtts_model_t* model)
+{ return model ? &model->codec_head : NULL; }
+const qtts_device_tensor_t* qtts_model_codec_embedding(const qtts_model_t* model)
+{ return model ? &model->codec_embedding : NULL; }
+const qtts_device_tensor_t* qtts_model_text_embedding(const qtts_model_t* model)
+{ return model ? &model->text_embedding : NULL; }
+const qtts_device_tensor_t* qtts_model_predictor_lm_head(const qtts_model_t* model, int index)
+{ return (model && index >= 0 && index < QTTS_MAX_CODE_GROUPS)
+        ? &model->predictor_lm_head[index] : NULL; }
 
 void qtts_model_free(qtts_model_t* model)
 {

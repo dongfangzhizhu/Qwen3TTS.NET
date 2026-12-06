@@ -145,10 +145,15 @@ __global__ void qtts_kernel_gqa_decode(
     const float* __restrict__ kcache,
     const float* __restrict__ vcache,
     float* __restrict__ out,
-    int n_heads, int n_kv_heads, int head_dim, int cache_len)
+    int n_heads, int n_kv_heads, int head_dim, int cache_len,
+    int layer_idx, int capacity)
 {
     int head = blockIdx.x;
     int kv_head = head / (n_heads / n_kv_heads);
+    /* offset this layer's KV block: [layer, token, kv_head, dim] */
+    const size_t layer_off = (size_t)layer_idx * capacity * n_kv_heads * head_dim;
+    kcache += layer_off;
+    vcache += layer_off;
     int tid = threadIdx.x;
     float qmax = -INFINITY;
     float denom = 0.0f;
@@ -260,5 +265,46 @@ qtts_status_t qtts_gpu_rmsnorm(const float* x, const float* weight, float* out,
 qtts_status_t qtts_gpu_argmax(const float* logits, int vocab, int* out, cudaStream_t stream)
 {
     qtts_kernel_argmax<<<1, 32, 0, stream>>>(logits, vocab, out);
+    return QTTS_OK;
+}
+
+qtts_status_t qtts_gpu_gqa_decode(
+    const float* q, const float* kcache, const float* vcache,
+    float* out, int n_heads, int n_kv_heads, int head_dim,
+    int cache_len, int layer_idx, int capacity, cudaStream_t stream)
+{
+    if (cache_len <= 0) return QTTS_E_INVALID_ARG;
+    size_t shared = (size_t)cache_len * sizeof(float);
+    qtts_kernel_gqa_decode<<<n_heads, 128, shared, stream>>>(
+        q, kcache, vcache, out, n_heads, n_kv_heads, head_dim,
+        cache_len, layer_idx, capacity);
+    return QTTS_OK;
+}
+
+void qtts_kernel_swiglu_launch(const float* gate, const float* up, float* out,
+                               int n, cudaStream_t stream)
+{
+    int threads = 256;
+    int blocks = (n + threads - 1) / threads;
+    qtts_kernel_swiglu<<<blocks, threads, 0, stream>>>(gate, up, out, n);
+}
+
+__global__ void qtts_kernel_gather_row(const float* __restrict__ table,
+                                       float* __restrict__ dst, int hidden,
+                                       int token_id)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < hidden) dst[i] = table[(size_t)token_id * hidden + i];
+}
+
+qtts_status_t qtts_gpu_copy_embedding_row(const float* embedding, int vocab,
+                                          int hidden, int token_id, float* dst,
+                                          cudaStream_t stream)
+{
+    (void)vocab;
+    if (!embedding || !dst || token_id < 0) return QTTS_E_INVALID_ARG;
+    int threads = 256;
+    int blocks = (hidden + threads - 1) / threads;
+    qtts_kernel_gather_row<<<blocks, threads, 0, stream>>>(embedding, dst, hidden, token_id);
     return QTTS_OK;
 }

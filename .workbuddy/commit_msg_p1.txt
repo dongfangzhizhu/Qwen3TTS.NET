@@ -1,0 +1,11 @@
+P1: CUDA kernels 与自回归 decode 循环源码
+
+- qtts_kernels.cu: RMSNorm/RoPE(interleaved+mrope)/GQA decode/SwiGLU/
+  top-k采样/embedding gather CUDA kernels
+- qtts_gpu.cu: 设备初始化、BF16/FP32 权重上传
+- qtts_decode.cu: prefill + predictor(15组codebook)+talker 自回归循环；
+  KV cache 按层管理；通过访问函数保持 model 结构体不透明
+- qtts_model.c: talker 28层 + predictor 5层 + 15个lm_head 权重加载
+- 静态检查：decode.cu 引用的所有外部符号均有定义
+- 验证：C 部分 GCC -Wall -Wextra 零 warning 编译链接通过（197133 字节 DLL）
+- 未验证：CUDA 部分因沙箱禁止 reg.exe 无法在本会话编译

@@ -122,9 +122,27 @@ void qtts_gpu_tensor_free(qtts_gpu_t* gpu, qtts_device_tensor_t* t);
 /* ---------------------------------------------------------------- model */
 typedef struct qtts_model_s qtts_model_t;
 
+/* One transformer decoder layer's weights (loaded on GPU as FP32). */
+typedef struct {
+    qtts_device_tensor_t q_proj, k_proj, v_proj, o_proj, q_norm, k_norm;
+    qtts_device_tensor_t gate_proj, up_proj, down_proj;
+    qtts_device_tensor_t input_norm, post_norm;
+} qtts_layer_t;
+
 qtts_status_t qtts_model_load(qtts_model_t** out, qtts_gpu_t* gpu,
                               const char* model_dir);
 void qtts_model_free(qtts_model_t* model);
+
+/* Accessors used by the decode engine (keeps the model struct opaque). */
+const qtts_model_cfg_t* qtts_model_config(const qtts_model_t* model);
+const qtts_layer_t* qtts_model_talker_layer(const qtts_model_t* model, int index);
+const qtts_layer_t* qtts_model_predictor_layer(const qtts_model_t* model, int index);
+const qtts_device_tensor_t* qtts_model_talker_norm(const qtts_model_t* model);
+const qtts_device_tensor_t* qtts_model_predictor_norm(const qtts_model_t* model);
+const qtts_device_tensor_t* qtts_model_codec_head(const qtts_model_t* model);
+const qtts_device_tensor_t* qtts_model_codec_embedding(const qtts_model_t* model);
+const qtts_device_tensor_t* qtts_model_text_embedding(const qtts_model_t* model);
+const qtts_device_tensor_t* qtts_model_predictor_lm_head(const qtts_model_t* model, int index);
 
 /* ---------------------------------------------------------------- pipeline */
 typedef struct {

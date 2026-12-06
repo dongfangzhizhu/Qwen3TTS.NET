@@ -25,11 +25,20 @@ scripts/           Windows/Linux 构建脚本
 | 模块 | 状态 |
 |---|---|
 | C 层（safetensors/config/tokenizer/C ABI/WAV） | 已编译链接通过（GCC，196 KB DLL） |
-| CUDA kernels（RMSNorm/RoPE/GQA/采样） | 源码完成，待 GPU 环境编译验证 |
+| CUDA kernels（RMSNorm/RoPE/GQA/SwiGLU/采样） | 源码完成，待 GPU 环境编译验证 |
 | 模型权重加载（33 层 + 头） | 源码完成，待 GPU 环境验证 |
-| 自回归 decode 循环 | 进行中 |
-| 12Hz 声码器解码 | 进行中 |
+| 自回归 decode 循环（prefill + predictor/talker step） | 源码完成，待编译验证 |
+| 12Hz 声码器解码 | **未实现**（pipeline 的 generate_base 返回 UNSUPPORTED） |
 | .NET 绑定 / WebUI | 骨架存在，需适配新 C ABI |
+
+### 诚实说明
+
+当前会话沙箱将 `reg.exe` 列入不可绕过黑名单，而 CUDA 13.3 的 `nvcc`
+在 Windows 上无论如何都会调用它（即便显式 `-ccbin` 指定 cl.exe）。
+因此 **CUDA 代码尚未经过任何编译验证**，只有纯 C 部分（7 个文件、
+196 KB DLL）通过了 GCC -Wall -Wextra 编译与链接。
+
+decode 循环与声码器的最终正确性必须在真实终端编译后实测确认。
 
 ## 构建
 

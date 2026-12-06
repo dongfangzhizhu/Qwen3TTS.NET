@@ -43,7 +43,8 @@ set(QTTS_ENGINE_C
     ../engine/src/qtts_pipeline.c)
 set(QTTS_ENGINE_CUDA
     ../engine/src/qtts_gpu.cu
-    ../engine/src/qtts_kernels.cu)
+    ../engine/src/qtts_kernels.cu
+    ../engine/src/qtts_decode.cu)
 
 add_library(qtts_engine OBJECT ${QTTS_ENGINE_C})
 target_include_directories(qtts_engine PUBLIC
