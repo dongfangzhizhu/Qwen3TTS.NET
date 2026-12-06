@@ -264,8 +264,7 @@ __global__ void qtts_kernel_argmax(const float* __restrict__ logits,
     if (lane == 0) *out_token = best_idx[0];
 }
 
-/* Temperature scaling + repetition penalty, applied in-place. */
-__global__ void qtts_kernel_logits_process(float* __restrict__ logits,
+/* Temperature scaling + repetition penalty, applied in-place. */__global__ void qtts_kernel_logits_process(float* __restrict__ logits,
                                            int vocab, float temperature,
                                            float repetition_penalty,
                                            const int64_t* __restrict__ history,
@@ -280,6 +279,116 @@ __global__ void qtts_kernel_logits_process(float* __restrict__ logits,
         }
     }
     logits[i] = v;
+}
+
+/* ------------------------------------------------------------- suppress */
+/* 把 [from, vocab) 区间内除 eos 之外的 logits 置为 -inf。
+ * 对应上游 generate(suppress_tokens=[vocab-1024 .. vocab-1] \ {eos})：
+ * talker 词表后 1024 个 id 是 pad/bos/think/language/speaker 等非音频 token，
+ * 不屏蔽的话 greedy 会直接输出这些 id，声码器解出静音（实测尾部长时间静音）。 */
+__global__ void qtts_kernel_suppress(float* __restrict__ logits, int vocab,
+                                     int from, int eos)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < from || i >= vocab || i == eos) return;
+    logits[i] = -INFINITY;
+}
+
+/* 重复惩罚：历史出现过的 token 按 HF RepetitionPenaltyLogitsProcessor 处理一次。
+ * seen 为 0/1 掩码（每帧把新产生的 token0 置 1），避免 O(vocab*history) 的线性查找。 */
+__global__ void qtts_kernel_rep_penalty(float* __restrict__ logits, int vocab,
+                                        const unsigned char* __restrict__ seen,
+                                        float penalty)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= vocab || !seen[i]) return;
+    float v = logits[i];
+    logits[i] = (v > 0.0f) ? v / penalty : v * penalty;
+}
+
+/* 单线程：把 token 位置的历史掩码置 1。 */
+__global__ void qtts_kernel_mark_seen(unsigned char* __restrict__ seen, int token)
+{
+    seen[token] = 1;
+}
+
+/* --------------------------------------------------------------- sample */
+/* 单 block 内的 bitonic sort + top-k/top-p 核采样。
+ * 词表最大 3072，按 4096 补齐；keys/idx 各 4096 项放共享内存（32 KB）。 */
+#define QTTS_SAMPLE_PAD 4096
+
+__device__ __forceinline__ uint64_t splitmix64(uint64_t x)
+{
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+__global__ void qtts_kernel_sample(const float* __restrict__ logits, int vocab,
+                                   float inv_temp, int top_k, float top_p,
+                                   uint64_t seed, int* __restrict__ out_token)
+{
+    __shared__ float vbuf[QTTS_SAMPLE_PAD];
+    __shared__ int ibuf[QTTS_SAMPLE_PAD];
+    const int N = QTTS_SAMPLE_PAD;
+
+    for (int i = threadIdx.x; i < N; i += blockDim.x) {
+        float v = (i < vocab) ? logits[i] * inv_temp : -INFINITY;
+        vbuf[i] = v;
+        ibuf[i] = i;
+    }
+    __syncthreads();
+
+    /* bitonic sort：整体降序，最大值落在 vbuf[0] */
+    for (int k = 2; k <= N; k <<= 1) {
+        for (int j = k >> 1; j > 0; j >>= 1) {
+            for (int i = threadIdx.x; i < N; i += blockDim.x) {
+                int ixj = i ^ j;
+                if (ixj <= i) continue;
+                bool desc = ((i & k) == 0);
+                float a = vbuf[i], b = vbuf[ixj];
+                if ((desc && a < b) || (!desc && a > b)) {
+                    vbuf[i] = b; vbuf[ixj] = a;
+                    int t = ibuf[i]; ibuf[i] = ibuf[ixj]; ibuf[ixj] = t;
+                }
+            }
+            __syncthreads();
+        }
+    }
+
+    if (threadIdx.x != 0) return;
+
+    int k = (top_k > 0 && top_k < vocab) ? top_k : vocab;
+    if (k > N) k = N;
+    float mx = vbuf[0];
+    if (!isfinite(mx)) { *out_token = 0; return; }
+
+    /* 先算 top-k 内的 softmax 归一化常数 */
+    double total = 0.0;
+    for (int i = 0; i < k; ++i) total += exp((double)(vbuf[i] - mx));
+    if (total <= 0.0) { *out_token = ibuf[0]; return; }
+
+    /* top-p：保留累计概率刚好越过 p 的最短前缀 */
+    double acc = 0.0;
+    double limit = (top_p > 0.0f && top_p < 1.0f) ? (double)top_p * total : total;
+    int n_keep = k;
+    for (int i = 0; i < k; ++i) {
+        acc += exp((double)(vbuf[i] - mx));
+        if (acc >= limit) { n_keep = i + 1; break; }
+    }
+    if (n_keep < 1) n_keep = 1;
+
+    /* 在保留集合内做多项式采样 */
+    double r = (double)(splitmix64(seed) >> 11) * (1.0 / 9007199254740992.0);
+    double target = r * acc;   /* acc 恰为 n_keep 项的累计概率 */
+    double c = 0.0;
+    int pick = ibuf[n_keep - 1];
+    for (int i = 0; i < n_keep; ++i) {
+        c += exp((double)(vbuf[i] - mx));
+        if (c >= target) { pick = ibuf[i]; break; }
+    }
+    *out_token = pick;
 }
 
 /* ------------------------------------------------------------- host wrappers */
@@ -304,6 +413,39 @@ qtts_status_t qtts_gpu_argmax(const float* logits, int vocab, int* out, cudaStre
 {
     qtts_kernel_argmax<<<1, 32, 0, stream>>>(logits, vocab, out);
     return QTTS_OK;
+}
+
+void qtts_gpu_suppress(float* logits, int vocab, int from, int eos, cudaStream_t stream){
+    if (from <= 0 || from >= vocab) return;
+    int threads = 256;
+    int span = vocab - from;
+    int blocks = (span + threads - 1) / threads;
+    qtts_kernel_suppress<<<blocks, threads, 0, stream>>>(logits, vocab, from, eos);
+}
+
+qtts_status_t qtts_gpu_sample(const float* logits, int vocab, float temperature,
+                              int top_k, float top_p, uint64_t seed, int* out,
+                              cudaStream_t stream)
+{
+    if (temperature <= 0.0f) return qtts_gpu_argmax(logits, vocab, out, stream);
+    if (vocab > QTTS_SAMPLE_PAD) return QTTS_E_INVALID_ARG;
+    qtts_kernel_sample<<<1, 512, 0, stream>>>(logits, vocab, 1.0f / temperature,
+                                              top_k, top_p, seed, out);
+    return QTTS_OK;
+}
+
+void qtts_gpu_rep_penalty(float* logits, int vocab, const unsigned char* seen,
+                          float penalty, cudaStream_t stream)
+{
+    if (penalty == 1.0f || !seen) return;
+    int threads = 256;
+    int blocks = (vocab + threads - 1) / threads;
+    qtts_kernel_rep_penalty<<<blocks, threads, 0, stream>>>(logits, vocab, seen, penalty);
+}
+
+void qtts_gpu_mark_seen(unsigned char* seen, int token, cudaStream_t stream)
+{
+    qtts_kernel_mark_seen<<<1, 1, 0, stream>>>(seen, token);
 }
 
 qtts_status_t qtts_gpu_gqa_decode(

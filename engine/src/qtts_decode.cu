@@ -33,6 +33,14 @@ extern void qtts_gpu_add_inplace(float* dst, const float* src, int n, cudaStream
 extern void qtts_gpu_add_bias(float* x, const float* bias, int rows, int hidden,
                               cudaStream_t stream);
 extern void qtts_gpu_silu_inplace(float* x, int n, cudaStream_t stream);
+extern void qtts_gpu_suppress(float* logits, int vocab, int from, int eos,
+                              cudaStream_t stream);
+extern qtts_status_t qtts_gpu_sample(const float* logits, int vocab, float temperature,
+                                     int top_k, float top_p, uint64_t seed, int* out,
+                                     cudaStream_t stream);
+extern void qtts_gpu_rep_penalty(float* logits, int vocab, const unsigned char* seen,
+                                 float penalty, cudaStream_t stream);
+extern void qtts_gpu_mark_seen(unsigned char* seen, int token, cudaStream_t stream);
 extern void qtts_kernel_swiglu_launch(const float* gate, const float* up, float* out,
                                       int n, cudaStream_t stream);
 
@@ -100,8 +108,7 @@ static void kv_free(kv_cache* c)
 
 struct qtts_decode_ctx_s {
     qtts_model_t* model;
-    qtts_gpu_t* gpu;
-    cublasHandle_t cublas;
+    qtts_gpu_t* gpu;    cublasHandle_t cublas;
     cudaStream_t stream;
     char error[1024];
 
@@ -136,7 +143,25 @@ struct qtts_decode_ctx_s {
     int cur_token;        /* 当前帧的 codebook 0 */
     int prompt_pos;       /* prompt 占用的位置数 */
     int frame_index;      /* 已生成的帧序号 */
+
+    /* 采样参数：temperature <= 0 走 greedy（逐 token 对齐测试用） */
+    float temperature;
+    int top_k;
+    float top_p;
+    uint64_t seed;
+    uint64_t sample_step; /* 每次采样递增，用于派生确定性随机数 */
+
+    /* 重复惩罚：seen 为已生成的 token0 掩码（[max_vocab] 字节） */
+    float repetition_penalty;
+    unsigned char* seen;
 };
+
+/* 每次采样前调用，派生与调用序号绑定的确定性种子。 */
+static uint64_t next_seed(qtts_decode_ctx_t* ctx)
+{
+    ctx->sample_step += 1u;
+    return ctx->seed + ctx->sample_step * 0x9E3779B97F4A7C15ULL;
+}
 
 /* ---------------------------------------------------------------- 内存分配 */
 static qtts_status_t alloc_f32(float** p, size_t count)
@@ -155,6 +180,12 @@ qtts_status_t qtts_decode_ctx_create(qtts_decode_ctx_t** out,
     memset(ctx, 0, sizeof(*ctx));
     ctx->model = model;
     ctx->gpu = gpu;
+    /* 默认与上游 talker 一致：do_sample=True / top_k=50 / top_p=1.0 / T=0.9 */
+    ctx->temperature = 0.9f;
+    ctx->top_k = 50;
+    ctx->top_p = 1.0f;
+    ctx->seed = 2026u;
+    ctx->repetition_penalty = 1.05f;
 
     if (cublasCreate(&ctx->cublas) != CUBLAS_STATUS_SUCCESS) { delete ctx; return QTTS_E_CUDA; }
     if (cudaStreamCreate(&ctx->stream) != cudaSuccess) { cublasDestroy(ctx->cublas); delete ctx; return QTTS_E_CUDA; }
@@ -190,6 +221,7 @@ qtts_status_t qtts_decode_ctx_create(qtts_decode_ctx_t** out,
     if ((st = alloc_f32(&ctx->tmp_b, (size_t)QTTS_PROMPT_CAP * row_dim)) != QTTS_OK) goto fail;
     if ((st = alloc_f32(&ctx->specials, 3 * (size_t)H)) != QTTS_OK) goto fail;
     if (cudaMalloc(&ctx->token, sizeof(int)) != cudaSuccess) { st = QTTS_E_OOM; goto fail; }
+    if (cudaMalloc(&ctx->seen, (size_t)ctx->max_vocab) != cudaSuccess) { st = QTTS_E_OOM; goto fail; }
 
     if ((st = kv_init(&ctx->talker_kv, tc->num_hidden_layers, QTTS_TALKER_KV_CAP,
                       tc->num_key_value_heads, tc->head_dim)) != QTTS_OK) goto fail;
@@ -204,8 +236,24 @@ fail:
     return st;
 }
 
-void qtts_decode_ctx_destroy(qtts_decode_ctx_t* ctx)
+void qtts_decode_set_sampling(qtts_decode_ctx_t* ctx, float temperature,
+                              int top_k, float top_p, uint64_t seed)
 {
+    if (!ctx) return;
+    ctx->temperature = temperature;
+    ctx->top_k = top_k;
+    ctx->top_p = top_p;
+    ctx->seed = seed;
+    ctx->sample_step = 0;
+}
+
+void qtts_decode_set_penalty(qtts_decode_ctx_t* ctx, float repetition_penalty)
+{
+    if (!ctx) return;
+    ctx->repetition_penalty = (repetition_penalty > 0.0f) ? repetition_penalty : 1.0f;
+}
+
+void qtts_decode_ctx_destroy(qtts_decode_ctx_t* ctx){
     if (!ctx) return;
     kv_free(&ctx->talker_kv);
     kv_free(&ctx->pred_kv);
@@ -222,6 +270,7 @@ void qtts_decode_ctx_destroy(qtts_decode_ctx_t* ctx)
     cudaFree(ctx->codec_acc);
     cudaFree(ctx->logits);
     cudaFree(ctx->token);
+    cudaFree(ctx->seen);
     cudaFree(ctx->prompt_embeds);
     cudaFree(ctx->tmp_a);
     cudaFree(ctx->tmp_b);
@@ -379,6 +428,7 @@ static qtts_status_t codec_embed_row(qtts_decode_ctx_t* ctx, int token_id, float
 qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
                                        const int* ids, int n_ids,
                                        int language_id, int speaker_id,
+                                       const int* instruct_ids, int n_instruct,
                                        const float** out_embeds, int* out_positions)
 {
     if (!ctx || !ids || !out_embeds || !out_positions) return QTTS_E_INVALID_ARG;
@@ -394,7 +444,9 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
     const int has_lang = (language_id >= 0);
     const int has_spk = (speaker_id >= 0);
     const int segB = (has_lang ? 4 : 3) + (has_spk ? 1 : 0) + 1;
-    const int text_off = 3 + segB;          /* 正文段起始位置 */
+    const int n_ins = (instruct_ids && n_instruct > 0) ? n_instruct : 0;
+    const int base_off = n_ins;             /* instruct 段之后的起始位置 */
+    const int text_off = base_off + 3 + segB;   /* 正文段起始位置 */
     const int n_pos = text_off + (n_text + 1) + 1;
     if (n_pos > QTTS_PROMPT_CAP) return QTTS_E_INVALID_ARG;
 
@@ -403,8 +455,14 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
     int sp_ids[3] = { mcfg->tts_bos_token_id, mcfg->tts_eos_token_id, mcfg->tts_pad_token_id };
     if ((st = text_project(ctx, sp_ids, 3, ctx->specials)) != QTTS_OK) return st;
 
+    /* 0. instruct 段：纯 text_projection，不与任何 codec embedding 相加。
+     *    对应上游 generate() 里的 talker_input_embeds[index].append(instruct 投影)。 */
+    if (n_ins > 0) {
+        if ((st = text_project(ctx, instruct_ids, n_ins, ctx->prompt_embeds)) != QTTS_OK) return st;
+    }
+
     /* A. 角色前缀 3 个位置 */
-    if ((st = text_project(ctx, ids, 3, ctx->prompt_embeds)) != QTTS_OK) return st;
+    if ((st = text_project(ctx, ids, 3, ctx->prompt_embeds + (size_t)base_off * H)) != QTTS_OK) return st;
 
     /* B. codec 提示段：语义 token 与 tts 占位 embedding 相加 */
     {
@@ -433,7 +491,7 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
                                    (size_t)H * sizeof(float),
                                    cudaMemcpyDeviceToDevice, ctx->stream), "bos copy");
         qtts_gpu_add_inplace(ctx->tmp_a, ctx->tmp_b, segB * H, ctx->stream);
-        CUDA_CHECK(cudaMemcpyAsync(ctx->prompt_embeds + 3 * (size_t)H, ctx->tmp_a,
+        CUDA_CHECK(cudaMemcpyAsync(ctx->prompt_embeds + (size_t)(base_off + 3) * H, ctx->tmp_a,
                                    (size_t)segB * H * sizeof(float),
                                    cudaMemcpyDeviceToDevice, ctx->stream), "seg B");
     }
@@ -490,6 +548,8 @@ qtts_status_t qtts_decode_prefill(qtts_decode_ctx_t* ctx, const float* device_em
     ctx->talker_kv.tokens = n_positions;
     ctx->prompt_pos = n_positions;
     ctx->frame_index = 0;
+    /* 重复惩罚只统计本次生成产生的 token，prefill 前清空历史掩码 */
+    CUDA_CHECK(cudaMemsetAsync(ctx->seen, 0, (size_t)ctx->max_vocab, ctx->stream), "seen reset");
 
     qtts_status_t st = qtts_gpu_rmsnorm(ctx->h,
         (const float*)qtts_model_talker_norm(ctx->model)->dptr, ctx->past_hidden,
@@ -500,11 +560,18 @@ qtts_status_t qtts_decode_prefill(qtts_decode_ctx_t* ctx, const float* device_em
     CUDA_CHECK(cudaStreamSynchronize(ctx->stream), "logits sync");
     dbg_dump_f32("QTTS_DUMP_LOGITS", ctx->logits, (size_t)tc->vocab_size);
     dbg_dump_f32("QTTS_DUMP_PAST", ctx->past_hidden, (size_t)H);
-    st = qtts_gpu_argmax(ctx->logits, tc->vocab_size, ctx->token, ctx->stream);
+    /* talker 侧：重复惩罚 → 屏蔽词表尾部 1024 个非音频 id（保留 eos）→ 采样 */
+    qtts_gpu_rep_penalty(ctx->logits, tc->vocab_size, ctx->seen,
+                         ctx->repetition_penalty, ctx->stream);
+    qtts_gpu_suppress(ctx->logits, tc->vocab_size, tc->vocab_size - 1024,
+                      mcfg->codec_eos_token_id, ctx->stream);
+    st = qtts_gpu_sample(ctx->logits, tc->vocab_size, ctx->temperature, ctx->top_k,
+                         ctx->top_p, next_seed(ctx), ctx->token, ctx->stream);
     if (st != QTTS_OK) return st;
     CUDA_CHECK(cudaMemcpyAsync(&ctx->cur_token, ctx->token, sizeof(int),
                                cudaMemcpyDeviceToHost, ctx->stream), "read token");
     CUDA_CHECK(cudaStreamSynchronize(ctx->stream), "prefill sync");
+    qtts_gpu_mark_seen(ctx->seen, ctx->cur_token, ctx->stream);
     *out_first_token = ctx->cur_token;
     return QTTS_OK;
 }
@@ -531,7 +598,9 @@ static qtts_status_t pred_step(qtts_decode_ctx_t* ctx, const float* input_row,
     const qtts_device_tensor_t* lm = qtts_model_predictor_lm_head(ctx->model, lm_head_index);
     if (!lm) return QTTS_E_MODEL;
     linear(ctx->cublas, (const float*)lm->dptr, ctx->hn, ctx->logits, 1, pc->vocab_size, Hp, ctx->stream);
-    st = qtts_gpu_argmax(ctx->logits, pc->vocab_size, ctx->token, ctx->stream);
+    /* 预测器词表 2048 全部是合法 codec 码，不做屏蔽 */
+    st = qtts_gpu_sample(ctx->logits, pc->vocab_size, ctx->temperature, ctx->top_k,
+                         ctx->top_p, next_seed(ctx), ctx->token, ctx->stream);
     if (st != QTTS_OK) return st;
     CUDA_CHECK(cudaStreamSynchronize(ctx->stream), "pred sync");
     CUDA_CHECK(cudaMemcpy(out_code, ctx->token, sizeof(int), cudaMemcpyDeviceToHost), "read code");
@@ -620,10 +689,16 @@ qtts_status_t qtts_decode_frame(qtts_decode_ctx_t* ctx, int* out_codes, int n_gr
     if (st != QTTS_OK) return st;
     linear(ctx->cublas, (const float*)qtts_model_codec_head(ctx->model)->dptr,
            ctx->past_hidden, ctx->logits, 1, tc->vocab_size, H, ctx->stream);
-    st = qtts_gpu_argmax(ctx->logits, tc->vocab_size, ctx->token, ctx->stream);
+    qtts_gpu_rep_penalty(ctx->logits, tc->vocab_size, ctx->seen,
+                         ctx->repetition_penalty, ctx->stream);
+    qtts_gpu_suppress(ctx->logits, tc->vocab_size, tc->vocab_size - 1024,
+                      mcfg->codec_eos_token_id, ctx->stream);
+    st = qtts_gpu_sample(ctx->logits, tc->vocab_size, ctx->temperature, ctx->top_k,
+                         ctx->top_p, next_seed(ctx), ctx->token, ctx->stream);
     if (st != QTTS_OK) return st;
     CUDA_CHECK(cudaMemcpyAsync(&ctx->cur_token, ctx->token, sizeof(int),
                                cudaMemcpyDeviceToHost, ctx->stream), "next token");
     CUDA_CHECK(cudaStreamSynchronize(ctx->stream), "frame sync");
+    qtts_gpu_mark_seen(ctx->seen, ctx->cur_token, ctx->stream);
     return QTTS_OK;
 }

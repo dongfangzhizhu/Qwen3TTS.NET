@@ -24,15 +24,27 @@ qtts_status_t qtts_decode_ctx_create(qtts_decode_ctx_t** out,
 void qtts_decode_ctx_destroy(qtts_decode_ctx_t* ctx);
 const char* qtts_decode_last_error(qtts_decode_ctx_t* ctx);
 
+/* 采样参数。temperature <= 0 表示 greedy（逐 token 对齐测试用）；
+ * 默认值对齐上游 talker：T=0.9 / top_k=50 / top_p=1.0。 */
+void qtts_decode_set_sampling(qtts_decode_ctx_t* ctx, float temperature,
+                              int top_k, float top_p, uint64_t seed);
+
+/* 重复惩罚（对齐上游 repetition_penalty，默认 1.05，greedy 下同样生效）。
+ * 作用于已生成的 codec token0 历史，prefill 时重置。 */
+void qtts_decode_set_penalty(qtts_decode_ctx_t* ctx, float repetition_penalty);
+
 /* 构造 talker 的 prompt embedding 矩阵（设备端 [n_pos, hidden] 行主序）。
  * ids 为完整 chat template token 序列：3 个前缀 + 正文 + 5 个后缀。
  * language_id >= 0 时走带语言 id 的 think 提示（5 个 codec 位置），
  * 否则走 language=None 的 nothink 提示（4 个）。
  * speaker_id >= 0 时在 codec 提示段插入一个预置音色位置（CustomVoice 模型）。
+ * instruct_ids 非空时，整段作为「instruct 文本提示」放在最前面（无 codec 叠加）：
+ *   token 序列为 <|im_start|>user\n{instruct}<|im_end|>\n，长度不定。
  * 成功时 *out_embeds 指向引擎内部缓冲区，生命周期到 ctx 销毁。 */
 qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
                                        const int* ids, int n_ids,
                                        int language_id, int speaker_id,
+                                       const int* instruct_ids, int n_instruct,
                                        const float** out_embeds,
                                        int* out_positions);
 

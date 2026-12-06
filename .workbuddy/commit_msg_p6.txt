@@ -1,0 +1,51 @@
+P6: 接入 instruct 提示与上游 logits 后处理（屏蔽 / 重复惩罚 / 采样）
+
+背景（实测）：
+- VoiceDesign 出音但尾部 12.34s 全静音、greedy 跑到 32s 循环 —— 两个独立缺陷：
+  1) 未实现上游 suppress_tokens：talker 词表 3072，后 1024 个 id 是
+     pad/bos/think/language/speaker 等非音频 token，greedy 直接 argmax 会吐出来，
+     声码器解成静音；
+  2) 未实现 repetition_penalty（上游默认 1.05，greedy 下同样生效），
+     模型自我强化成循环，永远等不到 EOS。
+
+改动：
+1. engine/src/qtts_decode.h / .cu
+   - build_prompt 新增 instruct 段：token 序列
+     <|im_start|>user\n{instruct}<|im_end|>\n，整段只做 text_projection，
+     不与任何 codec embedding 相加，位置排在最前，其后段整体偏移。
+   - 新增 qtts_decode_set_sampling()（T / top_k / top_p / seed，T<=0 走 greedy）
+     与 qtts_decode_set_penalty()（repetition_penalty，默认 1.05）。
+   - 上下文新增 seen 掩码（[max_vocab] 字节）记录已生成的 token0，
+     prefill 时清零，每帧产生 token0 后置位。
+   - talker 两个采样点统一为：重复惩罚 → 屏蔽尾部 1024（保留 eos）→ 采样；
+     predictor 词表 2048 全为合法 codec 码，不做屏蔽。
+2. engine/src/qtts_kernels.cu
+   - 新增 qtts_kernel_suppress / qtts_gpu_suppress。
+   - 新增 qtts_kernel_rep_penalty（按 seen 掩码，O(vocab)）、qtts_kernel_mark_seen。
+   - 新增 qtts_kernel_sample：单 block bitonic sort（4096 补齐）→ top-k 截断
+     → top-p 核 → splitmix64 确定性采样；qtts_gpu_sample 在 T<=0 时退回 argmax。
+3. engine/src/qtts_pipeline.c
+   - 新增 build_instruct_tokens()：硬编码 <|im_start|>(151644) / user(872) /
+     \n(198) / <|im_end|>(151645)，中间 instruct 走原生 BPE。
+   - 生成流程把 instruct ids 传入 build_prompt，并在 QTTS_DUMP_CODES 调试时
+     额外落盘 .ins 文件供比对。
+4. 校验工具
+   - .ref_talker.py：支持 instruct 段（用 HF 分词器独立分词，同时校验 native BPE）、
+     同步实现屏蔽与重复惩罚。
+   - .parity_codes.py：新增 instruct 参数，greedy 模式显式传 temperature=0。
+   - .synth_probe.py：新增 instruct 参数与 QTTS_TEMP 温度开关。
+   - .instr_truth.py / .asr_check.py：新增，分别用于取 instruct 分词真值与
+     ASR 回译校验（复用 faster-whisper 本地模型，不联网）。
+
+验证（RTX 4090 / CUDA 13.3）：
+- VoiceDesign + instruct，60 帧 greedy：EXACT_MATCH=True（960 token 全同），
+  INSTRUCT_IDS_MATCH=True（native BPE 与 HF 分词器逐 id 一致），
+  prompt/PAST/LOGITS corr=1.000000。
+- CustomVoice + speaker=serena，60 帧 greedy：EXACT_MATCH=True。
+- 修复后 greedy 时长 32.000s（触顶）→ 8.320s（自然 EOS），
+  VoiceDesign 采样模式 11.04s 且 tail_silence=0。
+- ASR 回译（faster-whisper-large-v3）：
+  native 输出 →"你好,欢迎使用原声推理引擎。这是一段用于验证音质的中文语音合成测试。"
+  参考实现同参数输出 → 同上（逐字一致，"原声/原生"为同音误识）。
+  结论：native 全链路（prompt→talker→predictor→vocoder→WAV）内容与可辨识度正确。
+- 编译告警 0 条。

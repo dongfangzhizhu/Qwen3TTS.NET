@@ -50,12 +50,46 @@ static int build_prompt_tokens(const qtts_model_cfg_t* cfg, const char* text,
     return n;
 }
 
+/* ---------------------------------------------------------- instruct 模板 */
+/* VoiceDesign / CustomVoice 的 instruct 文本，上游按
+ *   f"<|im_start|>user\n{instruct}<|im_end|>\n"
+ * 分词后整段投影进 prompt（见 qwen3_tts_model._build_instruct_text）。
+ * "user" = 872，已用 HF Qwen2Tokenizer 实测核对（.instr_truth.py）。 */
+static int build_instruct_tokens(const qtts_model_cfg_t* cfg, const char* instruct,
+                                 int* out, int cap)
+{
+    extern int qtts_bpe_encode(const char* utf8, int* out, int cap);
+
+    const int IM_START = cfg->im_start_token_id;
+    const int IM_END = cfg->im_end_token_id;
+    const int USER = 872;
+    const int NL = 198;
+
+    int n = 0;
+#define PUSH(tok) do { if (n < cap) out[n++] = (tok); } while (0)
+    PUSH(IM_START);
+    PUSH(USER);
+    PUSH(NL);
+    {
+        int room = cap - n;
+        if (room <= 0) return -1;
+        int m = qtts_bpe_encode(instruct, out + n, room);
+        if (m < 0) return -1;
+        n += m;
+    }
+    PUSH(IM_END);
+    PUSH(NL);
+#undef PUSH
+    return n;
+}
+
 /* ------------------------------------------------------------ generation */
 /* 调试钩子：设置环境变量 QTTS_DUMP_CODES=<路径> 时，把本次生成的 token 序列
  * 落盘（int32: frames, groups, codes...；同目录 .ids 文件写 prompt token）。
  * 仅供与参考实现逐 token 对齐，正常运行不产生任何 IO。 */
 static void maybe_dump_codes(const char* path, const int* codes, int frames,
-                             int groups, const int* ids, int n_ids)
+                             int groups, const int* ids, int n_ids,
+                             const int* ins_ids, int n_ins)
 {
     if (!path || !*path) return;
     FILE* f = fopen(path, "wb");
@@ -72,6 +106,18 @@ static void maybe_dump_codes(const char* path, const int* codes, int frames,
     fwrite(&n_ids, sizeof(int), 1, f);
     fwrite(ids, sizeof(int), (size_t)n_ids, f);
     fclose(f);
+
+    /* instruct token 单独落盘：参考实现用 HF 分词器自行分词，
+     * 因此在比对上同时覆盖 native BPE 对 instruct 文本的正确性。 */
+    if (n_ins > 0) {
+        snprintf(p2, sizeof(p2), "%s.ins", path);
+        f = fopen(p2, "wb");
+        if (f) {
+            fwrite(&n_ins, sizeof(int), 1, f);
+            fwrite(ins_ids, sizeof(int), (size_t)n_ins, f);
+            fclose(f);
+        }
+    }
 }
 
 static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
@@ -88,16 +134,30 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
     int n_ids = build_prompt_tokens(cfg, req->text, ids, 768);
     if (n_ids <= 8) return QTTS_E_INVALID_ARG;
 
+    /* instruct 段（可选）：VoiceDesign 必需，CustomVoice 可作为风格提示 */
+    int ins_ids[512];
+    int n_ins = 0;
+    if (req->instruct && *req->instruct) {
+        n_ins = build_instruct_tokens(cfg, req->instruct, ins_ids, 512);
+        if (n_ins <= 4) n_ins = 0;   /* 分词失败则按无 instruct 处理 */
+    }
+
     qtts_decode_ctx_t* ctx = NULL;
     qtts_status_t st = qtts_decode_ctx_create(&ctx, model, gpu);
     if (st != QTTS_OK) return st;
+
+    /* 采样参数：请求里 temperature<=0 表示 greedy（逐 token 对齐测试用） */
+    qtts_decode_set_sampling(ctx, req->temperature, req->top_k, req->top_p, req->seed);
+    qtts_decode_set_penalty(ctx, req->repetition_penalty);
 
     const float* embeds = NULL;
     int n_pos = 0;
     /* 指定语言/音色时分别走带语言 id 的 think 提示与预置音色位置 */
     const int lang_id = qtts_config_language_id(cfg, req->language);
     const int spk_id = qtts_config_speaker_id(cfg, req->speaker);
-    st = qtts_decode_build_prompt(ctx, ids, n_ids, lang_id, spk_id, &embeds, &n_pos);
+    st = qtts_decode_build_prompt(ctx, ids, n_ids, lang_id, spk_id,
+                                  n_ins > 0 ? ins_ids : NULL, n_ins,
+                                  &embeds, &n_pos);
     if (st != QTTS_OK) { qtts_decode_ctx_destroy(ctx); return st; }
 
     int first = 0;
@@ -122,7 +182,8 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
     if (st != QTTS_OK) { free(codes); return st; }
     if (frames <= 0) { free(codes); return QTTS_E_MODEL; }
 
-    maybe_dump_codes(getenv("QTTS_DUMP_CODES"), codes, frames, groups, ids, n_ids);
+    maybe_dump_codes(getenv("QTTS_DUMP_CODES"), codes, frames, groups, ids, n_ids,
+                     n_ins > 0 ? ins_ids : NULL, n_ins);
 
     float* samples = NULL;
     size_t ns = 0;
