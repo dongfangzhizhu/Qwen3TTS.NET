@@ -11,6 +11,11 @@
 # 说明：本脚本不依赖 vcvars 或 Visual Studio 的 CMake 集成，而是自己定位
 # cl.exe / Windows SDK / CUDA 并导出 INCLUDE/LIB/PATH，再用 NMake 生成器构建。
 # 这样在只装了 Build Tools、或 VS 实例没注册 CMake 集成的机器上也能跑。
+#
+# 机器上常同时装多个 MSVC 工具集（例如 VS2022 的 14.4x 与 VS2026 的 14.5x）。
+# nvcc 的 cudafe++ 并不总能适配最新的工具集（实测 VS18 的 14.52 直接
+# 0xC0000005 ACCESS_VIOLATION），所以这里不按"版本最大"盲选，而是**用 nvcc
+# 实测每个候选**，取第一个能编译的。
 
 [CmdletBinding()]
 param(
@@ -25,79 +30,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $srcNative = Join-Path $root 'native'
 $build = Join-Path $root "build/native-windows-$($Config.ToLower())"
-
-function Find-MsvcTools {
-    $bases = @(
-        'C:\Program Files\Microsoft Visual Studio',
-        'C:\Program Files (x86)\Microsoft Visual Studio'
-    )
-    $found = @()
-    foreach ($b in $bases) {
-        if (-not (Test-Path $b)) { continue }
-        $found += Get-ChildItem -Path $b -Filter 'cl.exe' -Recurse -ErrorAction SilentlyContinue |
-                  Where-Object { $_.FullName -match 'Hostx64\\x64' }
-    }
-    if ($found.Count -eq 0) { throw '找不到 cl.exe（需要 MSVC x64 工具链）' }
-    # 版本号最大者优先
-    return ($found | Sort-Object FullName -Descending | Select-Object -First 1).DirectoryName
-}
-
-function Find-SdkVersion {
-    $inc = 'C:\Program Files (x86)\Windows Kits\10\Include'
-    if (-not (Test-Path $inc)) { throw "找不到 Windows SDK: $inc" }
-    return (Get-ChildItem $inc -Directory |
-            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
-            Sort-Object Name -Descending | Select-Object -First 1).Name
-}
-
-function Find-Cuda {
-    $cands = @()
-    if ($env:CUDA_PATH) { $cands += $env:CUDA_PATH }
-    $tk = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA'
-    if (Test-Path $tk) { $cands += (Get-ChildItem $tk -Directory | Sort-Object Name -Descending |
-                                    ForEach-Object { $_.FullName }) }
-    foreach ($c in $cands) { if (Test-Path (Join-Path $c 'bin\nvcc.exe')) { return $c } }
-    return $null
-}
-
-$cmakeExe = (Get-Command cmake -ErrorAction SilentlyContinue).Source
-if (-not $cmakeExe) { throw 'find cmake failed (need CMake >= 3.20 in PATH)' }
-
-$msvcBin = Find-MsvcTools
-# cl.exe 在 <VC root>\bin\Hostx64\x64 下，VC root 是 ...\VC\Tools\MSVC\<ver>
-$msvcRoot = $msvcBin -replace '\\bin\\Hostx64\\x64$', ''
-$sdkInc = 'C:\Program Files (x86)\Windows Kits\10\Include'
-$sdkLib = 'C:\Program Files (x86)\Windows Kits\10\Lib'
-$sdkVer = Find-SdkVersion
-$cuda = if ($Stub) { $null } else { Find-Cuda }
-if (-not $Stub -and -not $cuda) { throw 'find CUDA Toolkit failed (use -Stub to skip)' }
-
-$env:INCLUDE = @(
-    (Join-Path $msvcRoot 'include'),
-    (Join-Path $sdkInc "$sdkVer\ucrt"),
-    (Join-Path $sdkInc "$sdkVer\shared"),
-    (Join-Path $sdkInc "$sdkVer\um")
-) -join ';'
-$env:LIB = @(
-    (Join-Path $msvcRoot 'lib\x64'),
-    (Join-Path $sdkLib "$sdkVer\ucrt\x64"),
-    (Join-Path $sdkLib "$sdkVer\um\x64")
-) -join ';'
-# 只把工具链目录插到最前面，保留原有 PATH（cmake / nvcc 等还要用）
-# rc.exe / mt.exe 在 SDK 的 bin 下，链接阶段生成清单要用到，缺了 CMake 会报
-# 「rc failed ... no such file or directory」。
-# CUDA 的运行时/工具链分布在 bin 与 bin\x64 两处（13.x 起 DLL 在 bin\x64），都插上。
-$sdkBin = Join-Path 'C:\Program Files (x86)\Windows Kits\10\bin' "$sdkVer\x64"
-$toolDirs = @($msvcBin, $sdkBin)
-if ($cuda) {
-    $toolDirs += (Join-Path $cuda 'bin')
-    $toolDirs += (Join-Path $cuda 'bin\x64')
-}
-$env:PATH = ($toolDirs -join ';') + ';' + $env:PATH
-
-Write-Host "==> MSVC   $msvcBin"
-Write-Host "==> SDK    $sdkVer"
-if ($cuda) { Write-Host "==> CUDA   $cuda" }
+$logDir = Join-Path $root 'build/logs'
 
 # ------------------------------------------------------------------ 诊断
 # 失败时必须能从 GitHub 的公开 annotation 里读到原因，否则只能看到
@@ -113,9 +46,121 @@ function Get-Tail([string]$path, [int]$n = 12) {
     return @(Get-Content -Path $path -Tail $n)
 }
 
+# ------------------------------------------------------------------ 定位
+function Find-MsvcCandidates {
+    $bases = @(
+        'C:\Program Files\Microsoft Visual Studio',
+        'C:\Program Files (x86)\Microsoft Visual Studio'
+    )
+    $found = @()
+    foreach ($b in $bases) {
+        if (-not (Test-Path $b)) { continue }
+        $found += Get-ChildItem -Path $b -Filter 'cl.exe' -Recurse -ErrorAction SilentlyContinue |
+                  Where-Object { $_.FullName -match 'Hostx64\\x64' }
+    }
+    if ($found.Count -eq 0) { throw 'find cl.exe failed (need MSVC x64 toolchain)' }
+    # 新版本优先；能不能用由下面的 nvcc 实测决定
+    $dirs = @($found | Sort-Object FullName -Descending | ForEach-Object { $_.DirectoryName } | Select-Object -Unique)
+    return $dirs
+}
+
+function Find-SdkVersion {
+    $inc = 'C:\Program Files (x86)\Windows Kits\10\Include'
+    if (-not (Test-Path $inc)) { throw "find Windows SDK failed: $inc" }
+    return (Get-ChildItem $inc -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+            Sort-Object Name -Descending | Select-Object -First 1).Name
+}
+
+function Find-Cuda {
+    $cands = @()
+    if ($env:CUDA_PATH) { $cands += $env:CUDA_PATH }
+    $tk = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA'
+    if (Test-Path $tk) { $cands += (Get-ChildItem $tk -Directory | Sort-Object Name -Descending |
+                                     ForEach-Object { $_.FullName }) }
+    foreach ($c in $cands) { if (Test-Path (Join-Path $c 'bin\nvcc.exe')) { return $c } }
+    return $null
+}
+
+# 按选定工具集导出 INCLUDE / LIB / PATH。
+# rc.exe / mt.exe 在 SDK 的 bin 下，链接阶段生成清单要用；CUDA 13.x 起运行时
+# DLL 在 bin\x64，两个目录都要进 PATH。
+function Set-ToolchainEnv([string]$msvcBin, [string]$sdkVer, [string]$cuda) {
+    $msvcRoot = $msvcBin -replace '\\bin\\Hostx64\\x64$', ''
+    $sdkInc = 'C:\Program Files (x86)\Windows Kits\10\Include'
+    $sdkLib = 'C:\Program Files (x86)\Windows Kits\10\Lib'
+    $env:INCLUDE = @(
+        (Join-Path $msvcRoot 'include'),
+        (Join-Path $sdkInc "$sdkVer\ucrt"),
+        (Join-Path $sdkInc "$sdkVer\shared"),
+        (Join-Path $sdkInc "$sdkVer\um")
+    ) -join ';'
+    $env:LIB = @(
+        (Join-Path $msvcRoot 'lib\x64'),
+        (Join-Path $sdkLib "$sdkVer\ucrt\x64"),
+        (Join-Path $sdkLib "$sdkVer\um\x64")
+    ) -join ';'
+    $toolDirs = @($msvcBin, (Join-Path 'C:\Program Files (x86)\Windows Kits\10\bin' "$sdkVer\x64"))
+    if ($cuda) {
+        $toolDirs += (Join-Path $cuda 'bin')
+        $toolDirs += (Join-Path $cuda 'bin\x64')
+    }
+    $env:PATH = ($toolDirs -join ';') + ';' + $env:PATH
+}
+
+$cmakeExe = (Get-Command cmake -ErrorAction SilentlyContinue).Source
+if (-not $cmakeExe) { throw 'find cmake failed (need CMake >= 3.20 in PATH)' }
+
+$sdkVer = Find-SdkVersion
+$cuda = if ($Stub) { $null } else { Find-Cuda }
+if (-not $Stub -and -not $cuda) { throw 'find CUDA Toolkit failed (use -Stub to skip)' }
+
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+
+# ---------------------------------------------------------------- 选工具集
+$prevEap = $ErrorActionPreference
+$candidates = Find-MsvcCandidates
+Write-Host "==> MSVC candidates ($($candidates.Count))"
+foreach ($c in $candidates) { Write-Host "    $c" }
+
+$msvcBin = $null
+if ($Stub) {
+    $msvcBin = $candidates[0]
+    Set-ToolchainEnv $msvcBin $sdkVer $null
+} else {
+    $probeCu = Join-Path $logDir 'probe.cu'
+    'extern "C" __global__ void qtts_probe_kernel(void) { }' |
+        Set-Content -Path $probeCu -Encoding ascii
+    $probeLog = Join-Path $logDir 'probe-toolset.log'
+    foreach ($cand in $candidates) {
+        Set-ToolchainEnv $cand $sdkVer $cuda
+        $ErrorActionPreference = 'Continue'
+        & "$cuda\bin\nvcc.exe" -ccbin "$cand\cl.exe" -c $probeCu `
+            -o (Join-Path $logDir 'probe.obj') 2>&1 | Tee-Object -FilePath $probeLog
+        $probeRc = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($probeRc -eq 0) {
+            $msvcBin = $cand
+            Write-Host "==> toolset OK: $cand"
+            break
+        }
+        Write-Host "==> toolset FAILED (exit $probeRc): $cand"
+        foreach ($line in (Get-Tail $probeLog 2)) { Emit-Error "toolset ${cand}: $line" }
+    }
+    if (-not $msvcBin) {
+        Emit-Error 'every MSVC toolset failed to drive nvcc (see toolset annotations)'
+        exit 1
+    }
+    Set-ToolchainEnv $msvcBin $sdkVer $cuda
+}
+
+Write-Host "==> MSVC   $msvcBin"
+Write-Host "==> SDK    $sdkVer"
+if ($cuda) { Write-Host "==> CUDA   $cuda" }
+
+# ------------------------------------------------------------------ 探针
 Write-Host '==> toolchain probe'
 # cl.exe / nvcc 的版本文本走 stderr，在 'Stop' 下会被当成异常吞掉，故降级。
-$prevEapProbe = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
     $clVer = (& "$msvcBin\cl.exe" 2>&1 | Select-Object -First 1)
@@ -131,7 +176,7 @@ if ($cuda) {
         Write-Host "    nvcc : $nv"
     } catch { Write-Host "    nvcc : (probe failed) $($_.Exception.Message)" }
 }
-$ErrorActionPreference = $prevEapProbe
+$ErrorActionPreference = $prevEap
 
 if ($Clean -and (Test-Path $build)) { Remove-Item -Recurse -Force $build }
 
@@ -152,44 +197,20 @@ if (-not $Stub) {
     $cmakeArgs += "-DCMAKE_CUDA_HOST_COMPILER=$msvcBin\cl.exe"
 }
 
-$logDir = Join-Path $root 'build/logs'
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-
 Write-Host "==> configure ($Config, CUDA=$withCuda)"
 $cfgLog = Join-Path $logDir 'configure.log'
 # 注意：native 命令的 stderr 在 $ErrorActionPreference='Stop' 下被包成
 # NativeCommandError，配合 2>&1 会直接终止脚本（cmake 的告警都走 stderr）。
 # 所以这里临时降级为 Continue，只在事后看 $LASTEXITCODE。
-$prevEap = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 & $cmakeExe @cmakeArgs 2>&1 | Tee-Object -FilePath $cfgLog
 $cfgRc = $LASTEXITCODE
 $ErrorActionPreference = $prevEap
 if ($cfgRc -ne 0) {
-    # 只抓「CMake Error」开头的骨架行，再补一段 nvcc 直探。CI 上没有任何
-    # 额外通道可看日志，注解就是唯一出口，所以这里必须一次说清。
-    $errLines = @(Select-String -Path $cfgLog -Pattern 'CMake Error|nvcc fatal|error :|Unsupported|not found' |
+    # 只抓「CMake Error」骨架行，避免注解里全是被截断的调用栈。
+    $errLines = @(Select-String -Path $cfgLog -Pattern 'CMake Error|nvcc fatal|nvcc error|error :|Unsupported|not found' |
                   Select-Object -First 4 | ForEach-Object { $_.Line })
     foreach ($line in $errLines) { Emit-Error "configure: $line" }
-
-    if ($cuda) {
-        $probeCu = Join-Path $logDir 'probe.cu'
-        $probeObj = Join-Path $logDir 'probe.obj'
-        $probeLog = Join-Path $logDir 'probe.log'
-        'extern "C" __global__ void qtts_probe_kernel(void) { }' |
-            Set-Content -Path $probeCu -Encoding ascii
-        $ErrorActionPreference = 'Continue'
-        & "$cuda\bin\nvcc.exe" -ccbin "$msvcBin\cl.exe" -c $probeCu -o $probeObj 2>&1 |
-            Tee-Object -FilePath $probeLog
-        $probeRc = $LASTEXITCODE
-        $ErrorActionPreference = $prevEap
-        if ($probeRc -ne 0) {
-            foreach ($line in (Get-Tail $probeLog 5)) { Emit-Error "nvcc probe: $line" }
-            Emit-Error "nvcc -ccbin '$msvcBin\cl.exe' failed (exit $probeRc)"
-        } else {
-            Emit-Error "nvcc alone works, but CMake CUDA detection failed"
-        }
-    }
     if ($errLines.Count -eq 0) {
         foreach ($line in (Get-Tail $cfgLog 6)) { Emit-Error "configure tail: $line" }
     }
@@ -219,4 +240,3 @@ if (-not (Test-Path $dll)) {
 }
 $item = Get-Item $dll
 Write-Host ("==> OK {0} ({1:N0} bytes)" -f $item.FullName, $item.Length)
-
