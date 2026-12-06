@@ -185,11 +185,29 @@ jobs:
           print('包校验通过：原生库齐全，无包级依赖')
           PY
 
+      # 先打印 OIDC claim，万一 nuget.org 返回 401 可以逐字段对照。
+      - name: Verify Trusted Publishing configuration
+        env:
+          NUGET_USER: ${{ secrets.NUGET_USER }}
+        shell: bash
+        run: |
+          if [ -z "$NUGET_USER" ]; then
+            echo "::warning::NUGET_USER secret 未设置；按仓库 owner 兜底为 nuget.org 用户名：${{ github.repository_owner }}"
+          fi
+          echo "nuget.org Trusted Publishing policy must match these claims:"
+          echo "  repository owner : ${{ github.repository_owner }}"
+          echo "  repository       : ${{ github.event.repository.name }}"
+          echo "  workflow file    : release.yml"
+          echo "  environment      : release"
+          echo "  event / ref      : ${{ github.event_name }} / ${{ github.ref }}"
+
       - name: NuGet login (OIDC → 临时 API Key)
         id: nuget_login
         uses: NuGet/login@v1
         with:
-          user: ${{ secrets.NUGET_USER }}
+          # 用户名不是凭据：没配 NUGET_USER secret 时用仓库 owner 兜底，
+          # 这样不会像上一轮那样直接 "Input required and not supplied: user"。
+          user: ${{ secrets.NUGET_USER || github.repository_owner }}
 
       - name: Push to nuget.org
         run: >
