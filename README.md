@@ -148,6 +148,15 @@ bash scripts/build-native-linux.sh
 可选参数：`-Config Release|RelWithDebInfo|Debug`、`-Arch "89-real;90-virtual"`、`-Stub`（不带 CUDA，仅验证 C ABI）。
 CUDA 架构默认 `80-real;86-real;89-real;90-virtual`——四个 SASS 加一份 PTX，覆盖 Ampere/Ada/Hopper 并保留前向兼容。
 
+同时会构建 C ABI 冒烟测试 `qtts_smoke`（`-DQTTS_BUILD_TESTS=OFF` 可关闭），不经过 .NET 直接验证动态库：
+
+```bash
+qtts_smoke <model_root> <out_dir> [ref_wav]
+```
+
+它依次跑 custom_voice、custom+instruct、voice_design、clone（给了参考音频时）与两条错误路径，
+并校验输出 WAV 的采样率与时长，全通过才返回 0。
+
 ### .NET
 
 ```bash
@@ -265,9 +274,12 @@ python .parity_codes.py "文本" Chinese serena custom_voice     # native vs tor
   实测会出现长时间前导静音——这是上游设计。纯文本请用 CustomVoice 或 VoiceDesign。
 - **streaming 与 ICL 未迁移**，见[功能对照](#功能对照)。
 - **仅 CUDA**，无 CPU 后端（`qtts_gpu_stub.c` 只保证 C ABI 链路可编译，不产生音频）。
-- **Linux 构建脚本尚未在真机验证。** 代码本身有 POSIX 分支（mmap、`visibility("default")`、
-  显式链 `libm`），CMake 也已跑通 Windows 侧；但当前开发机没有可用的 Linux 环境
-  （无容器、WSL 被安全策略禁用），`.so` 未经实机编译与运行验证。
+- **Linux 已在实机验证**（WSL2 Debian 12 / gcc 12.2 / CUDA 13.0）：
+  `libQwen3TTSNative.so` 编译零告警，C ABI 冒烟测试
+  custom_voice / custom+instruct / voice_design / clone / 错误路径全部通过。
+  Windows 侧用 MSVC 14.51 + CUDA 13.3，两侧代码同源。
+  WSL 里模型放在 `/mnt/d`（9p 文件系统）时首次 `qtts_create` 约 31 s，
+  是跨文件系统冷读 3.4 GB 权重的代价，与引擎实现无关。
 - **首次调用慢，稳态快。** 换新 DLL 后第一个进程里 `qtts_create` 观测到 48.9 s / 57.3 s，
   同一进程内再调 1.66 s、跨进程再启也回到 1.5~1.7 s。判断是 3.4 GB 权重的冷读盘
   叠加首次 CUDA 上下文建立，未进一步量化冷热两部分各自的占比；稳态性能不受影响。

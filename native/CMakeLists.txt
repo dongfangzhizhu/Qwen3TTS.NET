@@ -113,3 +113,18 @@ foreach(cfg IN ITEMS DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
     LIBRARY_OUTPUT_DIRECTORY_${cfg} "${QTTS_OUTPUT_DIR}"
     ARCHIVE_OUTPUT_DIRECTORY_${cfg} "${QTTS_OUTPUT_DIR}")
 endforeach()
+
+# ---------------------------------------------------------------- ABI 冒烟测试
+# 不经过 .NET，直接验证动态库本身：create/doctor/synthesize/错误路径。
+if(QTTS_BUILD_TESTS)
+  add_executable(qtts_smoke tests/qtts_smoke.c)
+  target_include_directories(qtts_smoke PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(qtts_smoke PRIVATE Qwen3TTSNative)
+  set_target_properties(qtts_smoke PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_DEBUG "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
+endif()
