@@ -114,6 +114,9 @@ function Get-Tail([string]$path, [int]$n = 12) {
 }
 
 Write-Host '==> toolchain probe'
+# cl.exe / nvcc 的版本文本走 stderr，在 'Stop' 下会被当成异常吞掉，故降级。
+$prevEapProbe = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
 try {
     $clVer = (& "$msvcBin\cl.exe" 2>&1 | Select-Object -First 1)
     Write-Host "    cl : $clVer"
@@ -128,6 +131,7 @@ if ($cuda) {
         Write-Host "    nvcc : $nv"
     } catch { Write-Host "    nvcc : (probe failed) $($_.Exception.Message)" }
 }
+$ErrorActionPreference = $prevEapProbe
 
 if ($Clean -and (Test-Path $build)) { Remove-Item -Recurse -Force $build }
 
@@ -143,6 +147,9 @@ $cmakeArgs = @(
 if (-not $Stub) {
     $cmakeArgs += "-DQTTS_CUDA_ARCH=$Arch"
     $cmakeArgs += "-DCMAKE_CUDA_COMPILER=$cuda\bin\nvcc.exe"
+    # nvcc 自己找宿主 cl.exe 依赖 PATH 与注册表，在 CI runner 上不可靠。
+    # 显式给出来，CMake 的 CUDA compiler-id 探测会把它转成 -ccbin。
+    $cmakeArgs += "-DCMAKE_CUDA_HOST_COMPILER=$msvcBin\cl.exe"
 }
 
 $logDir = Join-Path $root 'build/logs'
@@ -159,7 +166,33 @@ $ErrorActionPreference = 'Continue'
 $cfgRc = $LASTEXITCODE
 $ErrorActionPreference = $prevEap
 if ($cfgRc -ne 0) {
-    foreach ($line in (Get-Tail $cfgLog 12)) { Emit-Error "configure: $line" }
+    # 只抓「CMake Error」开头的骨架行，再补一段 nvcc 直探。CI 上没有任何
+    # 额外通道可看日志，注解就是唯一出口，所以这里必须一次说清。
+    $errLines = @(Select-String -Path $cfgLog -Pattern 'CMake Error|nvcc fatal|error :|Unsupported|not found' |
+                  Select-Object -First 4 | ForEach-Object { $_.Line })
+    foreach ($line in $errLines) { Emit-Error "configure: $line" }
+
+    if ($cuda) {
+        $probeCu = Join-Path $logDir 'probe.cu'
+        $probeObj = Join-Path $logDir 'probe.obj'
+        $probeLog = Join-Path $logDir 'probe.log'
+        'extern "C" __global__ void qtts_probe_kernel(void) { }' |
+            Set-Content -Path $probeCu -Encoding ascii
+        $ErrorActionPreference = 'Continue'
+        & "$cuda\bin\nvcc.exe" -ccbin "$msvcBin\cl.exe" -c $probeCu -o $probeObj 2>&1 |
+            Tee-Object -FilePath $probeLog
+        $probeRc = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($probeRc -ne 0) {
+            foreach ($line in (Get-Tail $probeLog 5)) { Emit-Error "nvcc probe: $line" }
+            Emit-Error "nvcc -ccbin '$msvcBin\cl.exe' failed (exit $probeRc)"
+        } else {
+            Emit-Error "nvcc alone works, but CMake CUDA detection failed"
+        }
+    }
+    if ($errLines.Count -eq 0) {
+        foreach ($line in (Get-Tail $cfgLog 6)) { Emit-Error "configure tail: $line" }
+    }
     Emit-Error "cmake configure failed (exit $cfgRc)"
     exit 1
 }
