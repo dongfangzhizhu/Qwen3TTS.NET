@@ -428,6 +428,7 @@ static qtts_status_t codec_embed_row(qtts_decode_ctx_t* ctx, int token_id, float
 qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
                                        const int* ids, int n_ids,
                                        int language_id, int speaker_id,
+                                       const float* speaker_embed,
                                        const int* instruct_ids, int n_instruct,
                                        const float** out_embeds, int* out_positions)
 {
@@ -442,7 +443,7 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
     /* codec 提示段：语义 token（language=None 时 3 个否则 4 个）
      * + 可选预置音色 1 个 + codec_pad 1 个 */
     const int has_lang = (language_id >= 0);
-    const int has_spk = (speaker_id >= 0);
+    const int has_spk = (speaker_id >= 0) || (speaker_embed != nullptr);
     const int segB = (has_lang ? 4 : 3) + (has_spk ? 1 : 0) + 1;
     const int n_ins = (instruct_ids && n_instruct > 0) ? n_instruct : 0;
     const int base_off = n_ins;             /* instruct 段之后的起始位置 */
@@ -478,10 +479,22 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
             cids[n_sem++] = mcfg->codec_think_bos_id;
             cids[n_sem++] = mcfg->codec_think_eos_id;
         }
-        if (has_spk) cids[n_sem++] = speaker_id;  /* 预置音色：codec_embedding 的一行 */
+        if (has_spk) cids[n_sem++] = (speaker_id >= 0) ? speaker_id : 0;  /* 占位，x-vector 会覆盖 */
         cids[n_sem++] = mcfg->codec_pad_id;       /* 最后一个位置配 tts_bos */
         if ((st = gather_rows(ctx, qtts_model_codec_embedding(ctx->model),
                               mcfg->talker.vocab_size, H, cids, segB, ctx->tmp_a)) != QTTS_OK) return st;
+
+        /* voice clone：speaker 位换成参考音频的 x-vector（host → device 覆盖） */
+        if (speaker_embed && has_spk) {
+            if (H != mcfg->speaker_enc_dim) {
+                fprintf(stderr, "[qtts_decode] x-vector 维度 %d 与 talker 隐维度 %d 不一致\n",
+                        mcfg->speaker_enc_dim, H);
+                return QTTS_E_MODEL;
+            }
+            CUDA_CHECK(cudaMemcpyAsync(ctx->tmp_a + (size_t)(segB - 2) * H, speaker_embed,
+                                       (size_t)H * sizeof(float),
+                                       cudaMemcpyHostToDevice, ctx->stream), "spk xvec");
+        }
 
         for (int i = 0; i < segB - 1; ++i)
             CUDA_CHECK(cudaMemcpyAsync(ctx->tmp_b + (size_t)i * H, ctx->specials + 2 * H,

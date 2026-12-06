@@ -38,12 +38,16 @@ void qtts_decode_set_penalty(qtts_decode_ctx_t* ctx, float repetition_penalty);
  * language_id >= 0 时走带语言 id 的 think 提示（5 个 codec 位置），
  * 否则走 language=None 的 nothink 提示（4 个）。
  * speaker_id >= 0 时在 codec 提示段插入一个预置音色位置（CustomVoice 模型）。
+ * speaker_embed 非空时同一位置改用该向量（voice clone 的 x-vector），
+ * 指向 host 端 talker.hidden_size 个 float，由调用方保证生命周期覆盖本次调用；
+ * 二者同时给出时 speaker_embed 优先。
  * instruct_ids 非空时，整段作为「instruct 文本提示」放在最前面（无 codec 叠加）：
  *   token 序列为 <|im_start|>user\n{instruct}<|im_end|>\n，长度不定。
  * 成功时 *out_embeds 指向引擎内部缓冲区，生命周期到 ctx 销毁。 */
 qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
                                        const int* ids, int n_ids,
                                        int language_id, int speaker_id,
+                                       const float* speaker_embed,
                                        const int* instruct_ids, int n_instruct,
                                        const float** out_embeds,
                                        int* out_positions);
