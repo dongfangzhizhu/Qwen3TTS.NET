@@ -2,6 +2,9 @@
 native/build*/
 build/
 artifacts/native/*/
+nupkg/
+*.nupkg
+*.snupkg
 *.o
 *.obj
 *.dll
