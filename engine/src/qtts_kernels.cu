@@ -76,7 +76,6 @@ __global__ void qtts_kernel_rmsnorm_f32(const float* __restrict__ x,
     __syncthreads();
 
     int nwarps = blockDim.x / 32;
-    float total = 0.0f;
     if (warp == 0) {
         float v = (lane < nwarps) ? s_warp[lane] : 0.0f;
         for (int offset = 16; offset > 0; offset >>= 1) {
@@ -116,13 +115,9 @@ __global__ void qtts_kernel_rope_interleaved(float* __restrict__ q,
     int stride = heads * head_dim;
 
     for (int i = tid * 2; i < head_dim; i += blockDim.x * 2) {
-        int section = 0, acc = 0;
-        for (int s = 0; s < n_sections; ++s) {
-            if (i < acc + mrope_section[s] * 2) { section = s; break; }
-            acc += mrope_section[s] * 2;
-        }
         int pos = position; /* mrope: all sections share the audio position */
-        (void)section;
+        (void)n_sections;
+        (void)mrope_section;
         int dim_idx = i / 2;
         float freq = powf(theta, -2.0f * (float)dim_idx / (float)head_dim);
         float angle = (float)pos * freq;
@@ -155,35 +150,78 @@ __global__ void qtts_kernel_gqa_decode(
     kcache += layer_off;
     vcache += layer_off;
     int tid = threadIdx.x;
-    float qmax = -INFINITY;
-    float denom = 0.0f;
-    float acc = 0.0f;
-
     extern __shared__ float s_scores[];  /* sized to cache_len by the caller */
+
+    /* Stage 1: every thread computes its share of scores into shared memory. */
     for (int t = tid; t < cache_len; t += blockDim.x) {
         float score = 0.0f;
         size_t qoff = (size_t)head * head_dim;
         size_t koff = (size_t)t * n_kv_heads * head_dim + (size_t)kv_head * head_dim;
         for (int d = 0; d < head_dim; ++d) score += q[qoff + d] * kcache[koff + d];
-        score /= sqrtf((float)head_dim);
-        s_scores[t] = score;
-        if (score > qmax) qmax = score;
+        s_scores[t] = score * rsqrtf((float)head_dim);
     }
     __syncthreads();
+
+    /* Stage 2: block-wide max via warp shuffle + shared warp maxima. */
+    __shared__ float s_warp_max[32];
+    float local_max = -INFINITY;
     for (int t = tid; t < cache_len; t += blockDim.x) {
-        float e = expf(s_scores[t] - qmax);
-        s_scores[t] = e;
-        denom += e;
+        local_max = fmaxf(local_max, s_scores[t]);
+    }
+    int lane = tid & 31, warp = tid >> 5;
+    for (int off = 16; off > 0; off >>= 1) {
+        local_max = fmaxf(local_max, __shfl_down_sync(0xffffffff, local_max, off));
+    }
+    if (lane == 0) s_warp_max[warp] = local_max;
+    __syncthreads();
+
+    float block_max = -INFINITY;
+    int nwarps = blockDim.x >> 5;
+    if (tid < 32) {
+        float v = (tid < nwarps) ? s_warp_max[tid] : -INFINITY;
+        for (int off = 16; off > 0; off >>= 1) {
+            v = fmaxf(v, __shfl_down_sync(0xffffffff, v, off));
+        }
+        block_max = v;
+    }
+    /* Broadcast through shared memory (all warps need it). */
+    __shared__ float s_block_max;
+    if (tid == 0) s_block_max = block_max;
+    __syncthreads();
+    block_max = s_block_max;
+
+    /* Stage 3: exp, then block-wide sum of exponentials. */
+    for (int t = tid; t < cache_len; t += blockDim.x) {
+        s_scores[t] = expf(s_scores[t] - block_max);
     }
     __syncthreads();
-    float inv = 1.0f / denom;
+
+    __shared__ float s_warp_sum[32];
+    float local_sum = 0.0f;
+    for (int t = tid; t < cache_len; t += blockDim.x) local_sum += s_scores[t];
+    for (int off = 16; off > 0; off >>= 1) {
+        local_sum += __shfl_down_sync(0xffffffff, local_sum, off);
+    }
+    if (lane == 0) s_warp_sum[warp] = local_sum;
+    __syncthreads();
+
+    __shared__ float s_block_sum;
+    if (tid == 0) {
+        float total = 0.0f;
+        for (int w = 0; w < nwarps; ++w) total += s_warp_sum[w];
+        s_block_sum = total;
+    }
+    __syncthreads();
+    float inv = 1.0f / s_block_sum;
+
+    /* Stage 4: weighted sum of V. Each thread owns a subset of head_dim. */
     for (int d = tid; d < head_dim; d += blockDim.x) {
         float sum = 0.0f;
         for (int t = 0; t < cache_len; ++t) {
             size_t voff = (size_t)t * n_kv_heads * head_dim + (size_t)kv_head * head_dim;
-            sum += s_scores[t] * inv * vcache[voff + d];
+            sum += s_scores[t] * vcache[voff + d];
         }
-        out[(size_t)head * head_dim + d] = sum;
+        out[(size_t)head * head_dim + d] = sum * inv;
     }
 }
 

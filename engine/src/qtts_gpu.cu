@@ -117,26 +117,47 @@ qtts_status_t qtts_gpu_upload(qtts_gpu_t* gpu, qtts_device_tensor_t* dst,
 
     void* dptr = nullptr;
     cudaError_t err = cudaMalloc(&dptr, bytes);
-    if (err != cudaSuccess) return QTTS_E_OOM;
+    if (err != cudaSuccess) {
+        fprintf(stderr, "[qtts_gpu] cudaMalloc(%s, %zu) failed: %s\n",
+                name, bytes, cudaGetErrorString(err));
+        return QTTS_E_OOM;
+    }
 
     const unsigned char* host = st->data + meta->offset;
-    int threads = 256;
-    int blocks = (int)((count + threads - 1) / threads);
+    cudaError_t copy_err = cudaSuccess;
 
-    if (want_dtype == QTTS_DTYPE_F32) {
+    /* A device kernel cannot dereference an mmap'd host pointer. Doing so
+     * corrupts the CUDA context and the NEXT cudaMalloc fails with a
+     * misleading OOM. Convert on the host, then upload a plain FP32 buffer. */
+    if (want_dtype == QTTS_DTYPE_F32 && meta->dtype != QTTS_DTYPE_F32) {
+        float* host_f32 = (float*)malloc(count * sizeof(float));
+        if (!host_f32) { cudaFree(dptr); return QTTS_E_OOM; }
         if (meta->dtype == QTTS_DTYPE_BF16) {
-            qtts_upload_bf16_to_f32<<<blocks, threads, 0, gpu->stream>>>(
-                (const uint16_t*)host, (float*)dptr, count);
+            const uint16_t* src = (const uint16_t*)host;
+            for (size_t i = 0; i < count; ++i) {
+                uint32_t bits = (uint32_t)src[i] << 16;
+                memcpy(&host_f32[i], &bits, sizeof(float));
+            }
         } else if (meta->dtype == QTTS_DTYPE_F16) {
-            qtts_upload_f16_to_f32<<<blocks, threads, 0, gpu->stream>>>(
-                (const __half*)host, (float*)dptr, count);
+            const __half* src = (const __half*)host;
+            for (size_t i = 0; i < count; ++i)
+                host_f32[i] = __half2float(src[i]);
         } else {
-            err = cudaMemcpyAsync(dptr, host, bytes, cudaMemcpyHostToDevice, gpu->stream);
-            if (err != cudaSuccess) { cudaFree(dptr); return QTTS_E_CUDA; }
+            free(host_f32);
+            cudaFree(dptr);
+            return QTTS_E_MODEL;
         }
+        copy_err = cudaMemcpy(dptr, host_f32, bytes, cudaMemcpyHostToDevice);
+        free(host_f32);
     } else {
-        err = cudaMemcpyAsync(dptr, host, bytes, cudaMemcpyHostToDevice, gpu->stream);
-        if (err != cudaSuccess) { cudaFree(dptr); return QTTS_E_CUDA; }
+        copy_err = cudaMemcpy(dptr, host, bytes, cudaMemcpyHostToDevice);
+    }
+
+    if (copy_err != cudaSuccess) {
+        fprintf(stderr, "[qtts_gpu] upload %s failed: %s\n",
+                name, cudaGetErrorString(copy_err));
+        cudaFree(dptr);
+        return QTTS_E_CUDA;
     }
 
     dst->dptr = dptr;

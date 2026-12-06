@@ -82,12 +82,12 @@ QttsHandle* qtts_create(const char* config_json)
     char model_dir[1024];
     snprintf(model_dir, sizeof(model_dir), "%s%c%s",
              model_root->valuestring, PATH_SEP, dir_name);
-    cJSON_Delete(root);
 
     QttsHandle* handle = (QttsHandle*)calloc(1, sizeof(*handle));
-    if (!handle) { set_error("out of memory"); return NULL; }
+    if (!handle) { cJSON_Delete(root); set_error("out of memory"); return NULL; }
     snprintf(handle->model_dir, sizeof(handle->model_dir), "%s", model_dir);
     snprintf(handle->model_key, sizeof(handle->model_key), "%s", model_key->valuestring);
+    cJSON_Delete(root);
 
     qtts_status_t st = qtts_gpu_init(&handle->gpu, device);
     if (st != QTTS_OK) {

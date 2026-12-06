@@ -43,8 +43,9 @@ const char* qtts_tokenizer_dir(void)
                                                   &model->st, qtts_name,     \
                                                   QTTS_DTYPE_F32);          \
         if (qtts_st_ != QTTS_OK) {                                          \
-            snprintf(err_name, sizeof(err_name), "%s", qtts_name);          \
-            (void)qtts_st_;                                                 \
+            if (err_name && err_size)                                       \
+                snprintf(err_name, err_size, "%s", qtts_name);              \
+            status = qtts_st_;                                              \
             goto fail;                                                      \
         }                                                                   \
     } while (0)
@@ -67,7 +68,7 @@ static void free_layer(qtts_gpu_t* gpu, qtts_layer_t* layer)
 static qtts_status_t load_layer(qtts_model_t* model, qtts_layer_t* layer,
                                 const char* prefix, char* err_name, size_t err_size)
 {
-    (void)err_size;
+    qtts_status_t status = QTTS_OK;
     LOAD_TENSOR(layer->q_proj, "%s.self_attn.q_proj.weight", prefix);
     LOAD_TENSOR(layer->k_proj, "%s.self_attn.k_proj.weight", prefix);
     LOAD_TENSOR(layer->v_proj, "%s.self_attn.v_proj.weight", prefix);
@@ -81,7 +82,7 @@ static qtts_status_t load_layer(qtts_model_t* model, qtts_layer_t* layer,
     LOAD_TENSOR(layer->post_norm, "%s.post_attention_layernorm.weight", prefix);
     return QTTS_OK;
 fail:
-    return QTTS_E_MODEL;
+    return status;
 }
 
 qtts_status_t qtts_model_load(qtts_model_t** out, qtts_gpu_t* gpu, const char* model_dir)
@@ -104,6 +105,7 @@ qtts_status_t qtts_model_load(qtts_model_t** out, qtts_gpu_t* gpu, const char* m
     if (status != QTTS_OK) { free(model); return status; }
 
     char err_name[256] = "";
+    size_t err_size = sizeof(err_name);
     int n_talker = model->cfg.talker.num_hidden_layers;
     int n_pred = model->cfg.predictor.num_hidden_layers;
     if (n_talker <= 0 || n_talker > QTTS_MAX_LAYERS ||

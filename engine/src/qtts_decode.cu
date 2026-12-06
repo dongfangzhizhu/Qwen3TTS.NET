@@ -257,7 +257,7 @@ static qtts_status_t run_layer(qtts_decode_ctx_t* ctx, const qtts_layer_t* layer
     matmul(ctx->cublas, ctx->hidden_norm, (const float*)layer->up_proj.dptr,
            ctx->mlp_up, 1, cfg->intermediate_size, H, ctx->stream);
     {
-        int n = cfg->intermediate_size, threads = 256;
+        int n = cfg->intermediate_size;
         extern void qtts_kernel_swiglu_launch(const float*, const float*, float*, int, cudaStream_t);
         qtts_kernel_swiglu_launch(ctx->mlp_gate, ctx->mlp_up, ctx->mlp_gate, n, ctx->stream);
     }
@@ -380,5 +380,6 @@ qtts_status_t qtts_decode_codes(qtts_decode_ctx_t* ctx, int* out_codes,
 qtts_status_t qtts_decode_step(qtts_decode_ctx_t* ctx, int* out_token)
 {
     int codes[QTTS_MAX_CODE_GROUPS];
+    const qtts_model_cfg_t* mcfg = qtts_model_config(ctx->model);
     return qtts_decode_codes(ctx, codes, mcfg->talker.num_code_groups, out_token);
 }
