@@ -74,6 +74,18 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
+      # windows-2022 自带 CMake 3.31，实测无法识别 CUDA 13.3
+      # （CMakeCUDACompilerId.cu failed，本机 3.31.10 可复现）；4.5.1 正常。
+      # pip 的 cmake wheel 自带完整二进制，从这里取比下载 installer 省事。
+      - name: Ensure CMake >= 4.5 (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python -m pip install --quiet "cmake>=4.5,<4.6"
+          CMAKE_BIN=$(python -c "import cmake,os;print(os.path.join(os.path.dirname(cmake.__file__),'data','bin'))")
+          echo "$CMAKE_BIN" >> "$GITHUB_PATH"
+          "$CMAKE_BIN/cmake.exe" --version
+
       # Windows 用 PowerShell 5.1 + BOM 编码的脚本；-Clean 保证不残留旧对象。
       - name: Build native (Windows)
         if: runner.os == 'Windows'

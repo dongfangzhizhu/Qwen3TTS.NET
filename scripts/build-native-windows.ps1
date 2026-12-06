@@ -207,11 +207,23 @@ $ErrorActionPreference = 'Continue'
 $cfgRc = $LASTEXITCODE
 $ErrorActionPreference = $prevEap
 if ($cfgRc -ne 0) {
-    # 只抓「CMake Error」骨架行，避免注解里全是被截断的调用栈。
-    $errLines = @(Select-String -Path $cfgLog -Pattern 'CMake Error|nvcc fatal|nvcc error|error :|Unsupported|not found' |
-                  Select-Object -First 4 | ForEach-Object { $_.Line })
-    foreach ($line in $errLines) { Emit-Error "configure: $line" }
-    if ($errLines.Count -eq 0) {
+    # CMake 的错误正文在 PowerShell 包装的 stderr 里会被拆成多行，第一梯队
+    # 往往是 "CMake Error at ..." 而真正原因在后面几行。按块抓，并滤掉
+    # CategoryInfo / 所在位置这些 PS 噪声。
+    $lines = @(Get-Content -Path $cfgLog)
+    $errBlocks = @()
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -notmatch 'CMake Error at|nvcc fatal|nvcc error') { continue }
+        $end = [Math]::Min($i + 5, $lines.Count)
+        for ($j = $i; $j -lt $end; $j++) {
+            $line = $lines[$j].Trim()
+            if (-not $line) { continue }
+            if ($line -match 'CategoryInfo|FullyQualifiedErrorId|所在位置|^\+\s') { continue }
+            $errBlocks += $line
+        }
+    }
+    foreach ($line in ($errBlocks | Select-Object -First 6)) { Emit-Error "configure: $line" }
+    if ($errBlocks.Count -eq 0) {
         foreach ($line in (Get-Tail $cfgLog 6)) { Emit-Error "configure tail: $line" }
     }
     Emit-Error "cmake configure failed (exit $cfgRc)"
