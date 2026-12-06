@@ -10,6 +10,7 @@
  */
 #include "qtts.h"
 #include "qtts_decode.h"
+#include "qtts_speaker.h"
 #include "qtts_vocoder.h"
 
 #include <stdio.h>
@@ -123,6 +124,7 @@ static void maybe_dump_codes(const char* path, const int* codes, int frames,
 static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
                                    qtts_gpu_t* gpu,
                                    const qtts_generate_request_t* req,
+                                   const float* speaker_embed,
                                    qtts_audio_t* out)
 {
     if (!model || !voc || !gpu || !req || !req->text || !out) return QTTS_E_INVALID_ARG;
@@ -152,10 +154,11 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
 
     const float* embeds = NULL;
     int n_pos = 0;
-    /* 指定语言/音色时分别走带语言 id 的 think 提示与预置音色位置 */
+    /* 指定语言/音色时分别走带语言 id 的 think 提示与预置音色位置；
+     * speaker_embed 非空时（voice clone）音色位改用参考音频的 x-vector。 */
     const int lang_id = qtts_config_language_id(cfg, req->language);
     const int spk_id = qtts_config_speaker_id(cfg, req->speaker);
-    st = qtts_decode_build_prompt(ctx, ids, n_ids, lang_id, spk_id, NULL,
+    st = qtts_decode_build_prompt(ctx, ids, n_ids, lang_id, spk_id, speaker_embed,
                                   n_ins > 0 ? ins_ids : NULL, n_ins,
                                   &embeds, &n_pos);
     if (st != QTTS_OK) { qtts_decode_ctx_destroy(ctx); return st; }
@@ -196,6 +199,84 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
     return QTTS_OK;
 }
 
+/* ------------------------------------------------ speaker encoder 缓存 */
+/* x-vector 提取要加载 76 个张量（约 30 MB）。单个引擎进程内模型目录固定，
+ * 因此按 (gpu, model_dir) 缓存一份，避免每次合成都重读 safetensors。 */
+static qtts_speaker_t* g_spk = NULL;
+static qtts_gpu_t* g_spk_gpu = NULL;
+static char g_spk_dir[1024] = "";
+
+static qtts_speaker_t* speaker_for(qtts_gpu_t* gpu, const char* dir)
+{
+    if (!dir || !dir[0]) return NULL;
+    if (g_spk && g_spk_gpu == gpu && strcmp(g_spk_dir, dir) == 0) return g_spk;
+
+    if (g_spk) {
+        qtts_speaker_free(g_spk);
+        g_spk = NULL;
+        g_spk_gpu = NULL;
+        g_spk_dir[0] = '\0';
+    }
+    if (qtts_speaker_load(&g_spk, gpu, dir) != QTTS_OK) {
+        g_spk = NULL;
+        return NULL;
+    }
+    g_spk_gpu = gpu;
+    snprintf(g_spk_dir, sizeof(g_spk_dir), "%s", dir);
+    return g_spk;
+}
+
+/* 参考音频 → 24 kHz mono → 2048 维 x-vector。
+ * 只接受 WAV（PCM 8/16/24/32、IEEE float32/64），其余格式由上层转换。 */
+static qtts_status_t extract_speaker_embed(qtts_model_t* model, qtts_gpu_t* gpu,
+                                           const char* wav_path,
+                                           float* out_emb, int emb_dim)
+{
+    const qtts_model_cfg_t* cfg = qtts_model_config(model);
+    qtts_speaker_t* spk = speaker_for(gpu, qtts_model_dir(model));
+    if (!spk) {
+        fprintf(stderr, "[qtts_pipeline] 该模型不含 speaker_encoder 权重，无法复刻音色\n");
+        return QTTS_E_MODEL;
+    }
+
+    qtts_audio_t ref;
+    qtts_status_t st = qtts_wav_read(wav_path, &ref);
+    if (st != QTTS_OK) {
+        fprintf(stderr, "[qtts_pipeline] 读取参考音频失败 (%s): %s\n",
+                wav_path, qtts_status_name(st));
+        return st;
+    }
+
+    const int want_sr = cfg->speaker_sample_rate > 0 ? cfg->speaker_sample_rate : 24000;
+    float* mono = ref.samples;
+    size_t n = ref.count;
+    float* resampled = NULL;
+    if (ref.sample_rate != want_sr) {
+        size_t n2 = 0;
+        st = qtts_resample_mono(mono, n, ref.sample_rate, want_sr, &resampled, &n2);
+        if (st != QTTS_OK) { qtts_audio_free(&ref); return st; }
+        free(mono);
+        mono = resampled;
+        n = n2;
+    }
+
+    if (n < (size_t)(want_sr / 10)) {   /* 至少 100 ms，否则统计量不可靠 */
+        fprintf(stderr, "[qtts_pipeline] 参考音频过短：%.3f s\n", (double)n / want_sr);
+        free(mono);
+        return QTTS_E_INVALID_ARG;
+    }
+
+    st = qtts_speaker_embed(spk, mono, (int)n, out_emb);
+    free(mono);
+    if (st != QTTS_OK) return st;
+    if (emb_dim != cfg->talker.hidden_size) {
+        fprintf(stderr, "[qtts_pipeline] x-vector 维度 %d 与 talker 隐维度 %d 不一致\n",
+                emb_dim, cfg->talker.hidden_size);
+        return QTTS_E_MODEL;
+    }
+    return QTTS_OK;
+}
+
 qtts_status_t qtts_generate_clone(qtts_model_t* model, qtts_vocoder_t* voc,
                                   qtts_gpu_t* gpu,
                                   const qtts_generate_request_t* req,
@@ -203,8 +284,22 @@ qtts_status_t qtts_generate_clone(qtts_model_t* model, qtts_vocoder_t* voc,
 {
     if (!model || !voc || !gpu || !req || !out) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
-    /* 无参考音频时退化为 Base 文本转语音；ICL 提示构造尚未接入。 */
-    return generate_base(model, voc, gpu, req, out);
+
+    /* 没有参考音频时退化为 Base 纯文本合成（与上游 x_vector 缺失行为一致） */
+    if (!req->ref_audio_path || !req->ref_audio_path[0]) {
+        return generate_base(model, voc, gpu, req, NULL, out);
+    }
+
+    const qtts_model_cfg_t* cfg = qtts_model_config(model);
+    const int dim = cfg->speaker_enc_dim > 0 ? cfg->speaker_enc_dim : 2048;
+    if (dim > 4096) return QTTS_E_MODEL;
+
+    float xvec[4096];
+    memset(xvec, 0, sizeof(float) * (size_t)dim);
+    qtts_status_t st = extract_speaker_embed(model, gpu, req->ref_audio_path, xvec, dim);
+    if (st != QTTS_OK) return st;
+
+    return generate_base(model, voc, gpu, req, xvec, out);
 }
 
 qtts_status_t qtts_generate_custom_voice(qtts_model_t* model, qtts_vocoder_t* voc,
@@ -215,7 +310,7 @@ qtts_status_t qtts_generate_custom_voice(qtts_model_t* model, qtts_vocoder_t* vo
     if (!model || !voc || !gpu || !req || !out) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
     if (!req->speaker || !*req->speaker) return QTTS_E_INVALID_ARG;
-    return generate_base(model, voc, gpu, req, out);
+    return generate_base(model, voc, gpu, req, NULL, out);
 }
 
 qtts_status_t qtts_generate_voice_design(qtts_model_t* model, qtts_vocoder_t* voc,
@@ -226,7 +321,7 @@ qtts_status_t qtts_generate_voice_design(qtts_model_t* model, qtts_vocoder_t* vo
     if (!model || !voc || !gpu || !req || !out) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
     if (!req->instruct || !*req->instruct) return QTTS_E_INVALID_ARG;
-    return generate_base(model, voc, gpu, req, out);
+    return generate_base(model, voc, gpu, req, NULL, out);
 }
 
 void qtts_audio_free(qtts_audio_t* audio)

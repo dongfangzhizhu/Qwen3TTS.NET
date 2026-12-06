@@ -76,6 +76,10 @@ public sealed class SynthesisRequest
     public string Language { get; set; } = "Chinese";
     public string? Speaker { get; set; }
     public string? Instruct { get; set; }
+    /// <summary>参考音频路径（voice clone）。仅 Base 模型支持。</summary>
+    public string? RefAudio { get; set; }
+    /// <summary>参考音频对应文本（ICL 模式使用；当前 x-vector 模式可留空）。</summary>
+    public string? RefText { get; set; }
     public float Temperature { get; set; } = 0.9f;
     public int TopK { get; set; } = 50;
     public float TopP { get; set; } = 1.0f;

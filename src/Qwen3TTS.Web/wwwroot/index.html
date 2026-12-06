@@ -141,15 +141,16 @@
 
   <!-- ③ 复制音色 -->
   <section class="panel" id="clone">
-    <div class="banner" id="c_banner">复制音色（voice clone）需要 native 侧 speaker encoder 提取音色嵌入，当前尚未接入，接口返回 501。</div>
-    <label>参考音频（wav / mp3，建议 3–10 秒）</label>
-    <input id="c_file" type="file" accept="audio/*" />
-    <label>参考音频文本（与音频内容一致）</label>
+    <div class="banner" id="c_banner">参考音频只接受 <b>WAV</b>（PCM 8/16/24/32 或 IEEE float32），引擎内部会自动重采样到 24 kHz 并下混为单声道，建议 3–10 秒、单人、少噪声。当前走 x-vector 路线（ICL 模式尚未接入）。</div>
+    <label>参考音频</label>
+    <input id="c_file" type="file" accept=".wav,audio/wav" />
+    <label>参考音频文本（可选，仅 ICL 模式需要）</label>
     <input id="c_reftext" placeholder="参考音频里说的那句话" />
     <label>合成文本</label>
     <textarea id="c_text">你好，我正在用一段参考音频复刻出来的音色说话。</textarea>
     <div class="row">
       <div><label>语言</label><select id="c_lang"></select></div>
+      <div><label>采样温度（0 = greedy）</label><input id="c_temp" type="number" step="0.05" min="0" max="2" value="0.9" /></div>
       <div><label>&nbsp;</label><button id="c_gen">上传并复刻</button></div>
     </div>
     <div class="status" id="c_status">等待操作</div>
@@ -460,21 +461,25 @@ $('c_gen').onclick = async () => {
   const file = $('c_file').files[0];
   if (!file) { setStatus($('c_status'), '请先选择参考音频', 'err'); return; }
   busy($('c_gen'), $('c_status'), '上传参考音频…');
+  const t0 = performance.now();
   try {
     const form = new FormData();
     form.append('file', file);
     const uploaded = await api('/api/upload', { method: 'POST', body: form });
-    setStatus($('c_status'), '已上传到 ' + uploaded.path + '，提交复刻请求…', 'busy');
-    await api('/api/clone', {
+    setStatus($('c_status'), '已上传，提取音色嵌入并合成…', 'busy');
+    const audio = await api('/api/clone', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: JSON.stringify(Object.assign({
         refAudio: uploaded.path,
-        refText: $('c_reftext').value.trim(),
+        refText: $('c_reftext').value.trim() || null,
         text: $('c_text').value.trim(),
-        language: $('c_lang').value
-      })
+        language: $('c_lang').value,
+        modelKey: 'base'
+      }, params('c')))
     });
-    setStatus($('c_status'), '复刻完成', 'ok');
+    playInto($('c_audio'), audio.url);
+    setStatus($('c_status'), '复刻完成：' + audio.duration_s.toFixed(2) + 's，耗时 ' +
+      (performance.now() - t0).toFixed(0) + 'ms，峰值 ' + audio.peak, 'ok');
   } catch (e) {
     setStatus($('c_status'), '未完成：' + e.message, 'err');
   } finally {

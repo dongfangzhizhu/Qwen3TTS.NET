@@ -12,6 +12,7 @@ struct qtts_model_s {
     qtts_gpu_t* gpu;
     qtts_model_cfg_t cfg;
     qtts_safetensors_t st;
+    char model_dir[1024];
 
     qtts_layer_t* talker_layers;
     qtts_layer_t* predictor_layers;
@@ -99,6 +100,7 @@ qtts_status_t qtts_model_load(qtts_model_t** out, qtts_gpu_t* gpu, const char* m
     qtts_status_t status = qtts_config_load(&model->cfg, path);
     if (status != QTTS_OK) { free(model); return status; }
     snprintf(g_tokenizer_dir, sizeof(g_tokenizer_dir), "%s", model_dir);
+    snprintf(model->model_dir, sizeof(model->model_dir), "%s", model_dir);
 
     snprintf(path, sizeof(path), "%s/model.safetensors", model_dir);
     status = qtts_safetensors_open(&model->st, path);
@@ -168,6 +170,8 @@ fail:
 
 const qtts_model_cfg_t* qtts_model_config(const qtts_model_t* model)
 { return model ? &model->cfg : NULL; }
+const char* qtts_model_dir(const qtts_model_t* model)
+{ return (model && model->model_dir[0]) ? model->model_dir : NULL; }
 const qtts_layer_t* qtts_model_talker_layer(const qtts_model_t* model, int index)
 { return (model && model->talker_layers && index >= 0 &&
           index < model->cfg.talker.num_hidden_layers) ? &model->talker_layers[index] : NULL; }

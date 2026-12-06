@@ -168,6 +168,14 @@ public sealed class Qwen3TtsClient : IDisposable
         {
             payload["instruct"] = request.Instruct;
         }
+        if (!string.IsNullOrWhiteSpace(request.RefAudio))
+        {
+            payload["ref_audio"] = request.RefAudio;
+        }
+        if (!string.IsNullOrWhiteSpace(request.RefText))
+        {
+            payload["ref_text"] = request.RefText;
+        }
         return payload.ToJsonString();
     }
 
@@ -198,8 +206,9 @@ public sealed class Qwen3TtsClient : IDisposable
                 ["custom_voice"] = models.Any(m => m.Key == "custom_voice" && m.Available),
                 ["voice_design"] = models.Any(m => m.Key == "voice_design" && m.Available),
                 ["reuse_voice"] = true,
-                // 复制音色需要 speaker encoder（x-vector），native 侧尚未接入
-                ["clone"] = false,
+                // 复制音色走 Base 模型的 speaker encoder（ECAPA-TDNN → 2048 维 x-vector）。
+                // 0.6B / 1.7B 的 Base 权重都带这套张量，缺 Base 时才置 false。
+                ["clone"] = models.Any(m => m.Key == "base" && m.Available),
             },
         };
 

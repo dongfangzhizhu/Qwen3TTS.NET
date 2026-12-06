@@ -160,6 +160,8 @@ void qtts_model_free(qtts_model_t* model);
 
 /* Accessors used by the decode engine (keeps the model struct opaque). */
 const qtts_model_cfg_t* qtts_model_config(const qtts_model_t* model);
+/* 模型目录（voice clone 需要据此定位 speaker_encoder 权重与分词器资源） */
+const char* qtts_model_dir(const qtts_model_t* model);
 const qtts_layer_t* qtts_model_talker_layer(const qtts_model_t* model, int index);
 const qtts_layer_t* qtts_model_predictor_layer(const qtts_model_t* model, int index);
 const qtts_device_tensor_t* qtts_model_talker_norm(const qtts_model_t* model);
@@ -218,6 +220,16 @@ void qtts_audio_free(qtts_audio_t* audio);
 
 /* WAV encoding (host side, 16-bit PCM). */
 qtts_status_t qtts_write_wav(const char* path, const qtts_audio_t* audio);
+
+/* WAV decoding（PCM 8/16/24/32 与 IEEE float32/64，任意声道下混为 mono）。
+ * 采样率保持原样，需自行调用 qtts_resample_mono 转到模型采样率。
+ * 成功后用 qtts_audio_free 释放。 */
+qtts_status_t qtts_wav_read(const char* path, qtts_audio_t* out);
+
+/* 单声道重采样：16 抽头 Blackman 窗 sinc 插值，权重逐点归一化。
+ * sr_in == sr_out 时直接拷贝（bit-exact）。 */
+qtts_status_t qtts_resample_mono(const float* in, size_t n_in, int sr_in,
+                                 int sr_out, float** out, size_t* n_out);
 
 #ifdef __cplusplus
 }

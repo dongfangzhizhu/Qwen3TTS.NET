@@ -146,13 +146,25 @@ app.MapPost("/api/characters", (CharacterRequest req) =>
 app.MapDelete("/api/characters/{name}", (string name) =>
     Run(() => Task.FromResult<object?>(new { deleted = client.DeleteCharacter(name) })));
 
-// 复制音色：需要 speaker encoder（x-vector）提取音色嵌入，native 侧尚未接入。
-app.MapPost("/api/clone", (CloneRequest _) => Results.Json(new
-{
-    ok = false,
-    error = "复制音色尚未接入：native 侧 speaker encoder（ECAPA-TDNN）与 ICL 提示构造仍在实现中。",
-    error_type = "NotImplemented",
-}, jsonOptions, statusCode: 501));
+// 复制音色：从参考音频提取 x-vector，作为音色位构造 prompt（Base 模型）。
+// 目前是 xvec_only 路线；ICL 模式还需要 codec encoder，尚未接入。
+app.MapPost("/api/clone", (CloneRequest req) =>
+    Run(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(req.RefAudio))
+        {
+            throw new ArgumentException("refAudio 不能为空：复制音色需要参考音频");
+        }
+        if (!File.Exists(req.RefAudio))
+        {
+            throw new ArgumentException($"参考音频不存在: {req.RefAudio}");
+        }
+        var request = req.ToSynthesisRequest();
+        request.RefAudio = req.RefAudio;
+        request.RefText = string.IsNullOrWhiteSpace(req.RefText) ? null : req.RefText;
+        request.Speaker = null;
+        return await client.SynthesizeAsync(request, req.ModelKey ?? "base");
+    }));
 
 // 参考音频上传：保存到临时目录，供后续复制音色使用。
 app.MapPost("/api/upload", async (IFormFile file) =>
@@ -251,8 +263,9 @@ public sealed record CharacterRequest(
     string? SampleText,
     string? SampleUrl);
 
-public sealed record CloneRequest(
-    string? RefAudio,
-    string? RefText,
-    string? Text,
-    string? Language);
+public sealed record CloneRequest : SynthesisArgs
+{
+    public string? RefAudio { get; init; }
+    public string? RefText { get; init; }
+    public string? ModelKey { get; init; }
+}
