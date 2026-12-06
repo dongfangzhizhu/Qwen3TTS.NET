@@ -4,49 +4,90 @@ using System.Runtime.InteropServices;
 namespace Qwen3TTS.Native;
 
 /// <summary>
-/// 嵌入式 CPython native 宿主的托管包装。
-/// 负责按当前平台定位 native 库、管理句柄生命周期，并把 JSON 响应反序列化为强类型对象。
+/// 纯 C/CUDA 引擎的托管包装。
+/// 负责定位 native 动态库、预加载 CUDA 运行时依赖、管理引擎句柄生命周期。
+/// 进程内只有一个引擎（GPU 串行），并发由上层串行化。
 /// </summary>
 public sealed class NativeHost : IDisposable
 {
-    private static int s_resolverInstalled;
+    private static readonly object s_loadLock = new();
+    private static int s_loaded;
+    private static string s_loadError = "";
+
     private IntPtr _handle;
     private bool _disposed;
 
-    /// <summary>运行时版本信息。</summary>
-    public static string GetVersion()
+    /// <summary>首次使用前必须成功加载 native 库与 CUDA 依赖，否则抛出带原因的异常。</summary>
+    public static void EnsureLoaded(string? cudaBin = null)
     {
-        InstallResolver();
-        IntPtr ptr = NativeMethods.Version();
-        return MarshalAndFree(ptr);
+        lock (s_loadLock)
+        {
+            if (s_loaded != 0)
+            {
+                if (s_loadError.Length > 0)
+                {
+                    throw new InvalidOperationException(s_loadError);
+                }
+                return;
+            }
+
+            try
+            {
+                PreloadCudaRuntime(cudaBin);
+                NativeLibrary.SetDllImportResolver(typeof(NativeMethods).Assembly, Resolve);
+                // 立即触发一次加载，避免错误晚到第一次 create 才报。
+                IntPtr probe = NativeMethods.Version();
+                MarshalAndFree(probe);
+                s_loaded = 1;
+            }
+            catch (Exception exc)
+            {
+                s_loaded = 1;
+                s_loadError = $"native 引擎加载失败: {exc.Message}";
+                throw new InvalidOperationException(s_loadError, exc);
+            }
+        }
     }
 
-    /// <summary>用 JSON 配置字符串创建宿主。</summary>
-    public NativeHost(string configJson)
+    /// <summary>引擎版本 JSON（无需创建实例）。</summary>
+    public static string GetVersion()
     {
-        InstallResolver();
+        EnsureLoaded();
+        return MarshalAndFree(NativeMethods.Version());
+    }
+
+    /// <summary>用 JSON 配置创建引擎。config: {model_root, model_key, device}</summary>
+    public NativeHost(string configJson, string? cudaBin = null)
+    {
+        EnsureLoaded(cudaBin);
         _handle = NativeMethods.Create(configJson);
         if (_handle == IntPtr.Zero)
         {
-            IntPtr errPtr = NativeMethods.LastError();
-            string error = MarshalAndFree(errPtr);
-            throw new InvalidOperationException($"native 宿主初始化失败: {error}");
+            throw new InvalidOperationException($"引擎初始化失败: {MarshalAndFree(NativeMethods.LastError())}");
         }
     }
 
-    /// <summary>调用 native 方法，返回 bridge 的原始 JSON 字符串。</summary>
-    public string CallRaw(string method, string argsJson = "{}")
+    /// <summary>诊断 JSON（GPU、显存、模型目录）。</summary>
+    public string Doctor()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        IntPtr ptr = NativeMethods.Call(_handle, method, argsJson);
+        IntPtr ptr = NativeMethods.Doctor(_handle);
         if (ptr == IntPtr.Zero)
         {
-            IntPtr errPtr = NativeMethods.LastError();
-            string error = MarshalAndFree(errPtr);
-            throw new InvalidOperationException($"native 调用 {method} 返回空指针: {error}");
+            throw new InvalidOperationException($"诊断失败: {MarshalAndFree(NativeMethods.LastError())}");
         }
         return MarshalAndFree(ptr);
     }
+
+    /// <summary>合成到指定 WAV 路径；返回 native 错误码。</summary>
+    public int Synthesize(string requestJson, string outWavPath)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return NativeMethods.Synthesize(_handle, requestJson, outWavPath);
+    }
+
+    /// <summary>最近一次 native 错误文本。</summary>
+    public static string LastError() => MarshalAndFree(NativeMethods.LastError());
 
     private static string MarshalAndFree(IntPtr ptr)
     {
@@ -64,19 +105,71 @@ public sealed class NativeHost : IDisposable
         }
     }
 
-    private static void InstallResolver()
+    /// <summary>
+    /// Windows 下 native 库静态依赖 cublas64_13.dll（CUDA 13 运行时）。
+    /// 依赖必须先于本库进入进程，否则 LoadLibrary 直接失败；因此按绝对路径预加载。
+    /// </summary>
+    private static void PreloadCudaRuntime(string? cudaBin)
     {
-        if (Interlocked.Exchange(ref s_resolverInstalled, 1) != 0)
+        if (!OperatingSystem.IsWindows())
         {
-            return;
+            return; // Linux 走 LD_LIBRARY_PATH / ldconfig
         }
 
-        NativeLibrary.SetDllImportResolver(typeof(NativeMethods).Assembly, Resolve);
+        foreach (string dir in EnumerateCudaBinDirs(cudaBin))
+        {
+            foreach (string pattern in new[] { "cublas64_*.dll", "cublasLt64_*.dll", "cudart64_*.dll" })
+            {
+                foreach (string file in Directory.EnumerateFiles(dir, pattern))
+                {
+                    NativeLibrary.TryLoad(file, out _);
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<string> EnumerateCudaBinDirs(string? cudaBin)
+    {
+        if (!string.IsNullOrWhiteSpace(cudaBin) && Directory.Exists(cudaBin))
+        {
+            yield return cudaBin;
+        }
+
+        string? envPath = Environment.GetEnvironmentVariable("CUDA_PATH");
+        if (!string.IsNullOrWhiteSpace(envPath))
+        {
+            foreach (string sub in new[] { Path.Combine(envPath, "bin", "x64"), Path.Combine(envPath, "bin") })
+            {
+                if (Directory.Exists(sub))
+                {
+                    yield return sub;
+                }
+            }
+        }
+
+        string toolkit = @"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA";
+        if (!Directory.Exists(toolkit))
+        {
+            yield break;
+        }
+
+        // 版本目录按名称倒序，优先最新 CUDA（v13.3 > v13.2 > v12.x）
+        foreach (string version in Directory.GetDirectories(toolkit)
+                     .OrderByDescending(p => p, StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (string sub in new[] { Path.Combine(version, "bin", "x64"), Path.Combine(version, "bin") })
+            {
+                if (Directory.Exists(sub))
+                {
+                    yield return sub;
+                }
+            }
+        }
     }
 
     private static IntPtr Resolve(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
     {
-        if (libraryName != "qwen3tts_native")
+        if (libraryName != "Qwen3TTSNative")
         {
             return IntPtr.Zero;
         }
@@ -84,20 +177,32 @@ public sealed class NativeHost : IDisposable
         string rid = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
             ? (OperatingSystem.IsWindows() ? "win-arm64" : "linux-arm64")
             : (OperatingSystem.IsWindows() ? "win-x64" : "linux-x64");
-        string fileName = OperatingSystem.IsWindows() ? "qwen3tts_native.dll" : "libqwen3tts_native.so";
+        // 本仓库 native 产物目录用大写平台名（Windows-AMD64 / Linux-AMD64），
+        // 同时兼容 NuGet RID 命名（win-x64 / linux-x64）。
+        string legacyRid = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+            ? (OperatingSystem.IsWindows() ? "Windows-ARM64" : "Linux-ARM64")
+            : (OperatingSystem.IsWindows() ? "Windows-AMD64" : "Linux-AMD64");
+        string fileName = OperatingSystem.IsWindows() ? "Qwen3TTSNative.dll" : "libQwen3TTSNative.so";
 
-        // 搜索顺序：应用基目录/native/<rid> → 应用基目录 → 解决方案 artifacts/native/<rid>
         var candidates = new List<string>
         {
             Path.Combine(AppContext.BaseDirectory, "native", rid, fileName),
+            Path.Combine(AppContext.BaseDirectory, "native", legacyRid, fileName),
             Path.Combine(AppContext.BaseDirectory, fileName),
         };
 
-        // 开发期：从程序集位置向上找 artifacts/native/<rid>
+        // 开发期：从程序集位置向上找 artifacts/native/<rid|legacyRid>
         DirectoryInfo? dir = new(AppContext.BaseDirectory);
         for (int i = 0; i < 8 && dir != null; i++, dir = dir.Parent)
         {
             candidates.Add(Path.Combine(dir.FullName, "artifacts", "native", rid, fileName));
+            candidates.Add(Path.Combine(dir.FullName, "artifacts", "native", legacyRid, fileName));
+        }
+
+        string? envOverride = Environment.GetEnvironmentVariable("QWEN3TTS_NATIVE_LIB");
+        if (!string.IsNullOrWhiteSpace(envOverride))
+        {
+            candidates.Insert(0, envOverride);
         }
 
         foreach (string candidate in candidates)
@@ -107,9 +212,12 @@ public sealed class NativeHost : IDisposable
                 return handle;
             }
         }
-        return IntPtr.Zero;
+
+        throw new DllNotFoundException(
+            $"找不到 native 库 {fileName}，已尝试: {string.Join(" | ", candidates)}");
     }
 
+    /// <summary>销毁引擎句柄并释放显存。</summary>
     public void Dispose()
     {
         if (_disposed)
@@ -125,5 +233,6 @@ public sealed class NativeHost : IDisposable
         GC.SuppressFinalize(this);
     }
 
+    /// <summary>终结器兜底：句柄未显式释放时仍归还显存。</summary>
     ~NativeHost() => Dispose();
 }

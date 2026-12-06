@@ -1,0 +1,55 @@
+P7: .NET 层切换到纯 native ABI，四页签 WebUI 落地
+
+背景：
+- 旧的 .NET 层仍按「嵌入式 CPython 宿主」编写（q3t_* / python / torch 字段），
+  与现在的纯 C/CUDA 引擎完全脱节，整个 Web 层不可用。
+
+改动：
+1. src/Qwen3TTS.Native/NativeMethods.cs
+   - 重写为 qtts_* C ABI：version / create / destroy / doctor /
+     synthesize / last_error / free_string，库名 Qwen3TTSNative。
+2. src/Qwen3TTS.Native/NativeHost.cs
+   - 新增 CUDA 运行时预加载：Windows 下按绝对路径先加载
+     cublas64_*/cublasLt64_*/cudart64_*，否则本库因静态依赖直接加载失败；
+     搜索顺序 CUDA_PATH → CUDA Toolkit 版本目录（倒序）。
+   - 库解析同时兼容 win-x64 与仓库实际产物目录 Windows-AMD64，
+     并支持 QWEN3TTS_NATIVE_LIB 覆盖。
+   - 首次加载失败即缓存错误并抛出，避免错误延迟到第一次合成。
+3. src/Qwen3TTS.Core/HostConfig.cs
+   - 字段改为 model_root / model_key / device / output_root / cuda_bin，
+     支持 QWEN3TTS_* 环境变量覆盖，自动向上搜索 Faster-Qwen3-tts/models。
+4. src/Qwen3TTS.Core/Models.cs
+   - 换成本引擎真实数据结构：DoctorInfo / VersionInfo / AudioInfo /
+     SynthesisRequest / CharacterProfile / CatalogInfo / ModelEntry / NamedId。
+5. src/Qwen3TTS.Core/Qwen3TtsClient.cs
+   - 单信号量串行化 GPU；合成失败时把 native 错误码与文本一并抛出。
+   - 模型切换在锁内销毁重建句柄（首次 ~3–9 s）。
+   - WAV 解析改为按 RIFF chunk 遍历（旧实现把「位深」当字节数，直接报错）。
+   - 角色档案 CRUD；语言表与预置音色表从 config.json 读取，
+     且优先取 CustomVoice 目录 —— 否则切到 VoiceDesign 后前端音色列表会变空。
+6. src/Qwen3TTS.Web/Program.cs + wwwroot/index.html
+   - 端点：/api/{health,doctor,catalog,model/switch,tts,design,
+     reuse/speak,characters,upload}，/audio/{name} 直接播放。
+   - 复制音色 /api/clone 明确返回 501 并说明缺口（ECAPA-TDNN 未接入）。
+   - 前端四页签（音色设计 / 复用音色 / 复制音色 / 文本转语音）+ 环境诊断，
+     参数含温度 / top_k / top_p / 重复惩罚 / 最大帧数，温度 0 即 greedy。
+7. native/src/qtts_native.c
+   - qtts_doctor 输出加 JSON 字符串转义：Windows 路径反斜杠未转义会产出
+     非法 JSON（\A、\c 等），前端解析直接失败。
+8. tests/Qwen3TTS.Tests/AudioAndConfigTests.cs
+   - 新增 3 个单元测试：WAV 时长/峰值解析、非 RIFF 拒绝、config JSON 字段。
+9. README.md 按实际情况重写（状态表、构建、运行、环境变量、校验工具）。
+
+验证（RTX 4090 / CUDA 13.3 / .NET 10.0.403）：
+- dotnet build：0 警告 0 错误；dotnet test：3/3 通过（35 ms）。
+- 服务启动：model_root 与 output 路径正确，native 版本探针 python=false。
+- GET  /api/doctor → GPU "NVIDIA GeForce RTX 4090"、VRAM 25.76 GB、
+       model_dir 反斜杠已正确转义。
+- POST /api/tts（serena，300 帧）→ 3.84 s 音频，1.9 s 往返。
+- GET  /audio/<name> → 200，49964 字节可播放。
+- POST /api/design（切换到 voice_design + instruct）→ 3.04 s 音频，含切换 5.4 s。
+- POST /api/characters → 保存「温润女声」；GET 列表 1 条；
+       POST /api/reuse/speak → 4.00 s 音频。
+- POST /api/clone → 501 + 明确缺口说明。
+- 以 voice_design 启动时 /api/catalog 仍返回 12 种语言、9 个预置音色。
+- index.html 内联脚本经 node --check 校验通过。

@@ -2,69 +2,49 @@ using System.Text.Json.Serialization;
 
 namespace Qwen3TTS.Core;
 
-/// <summary>native bridge 的统一响应封装。</summary>
-public sealed class BridgeResponse<T>
+/// <summary>引擎诊断信息（来自 native qtts_doctor）。</summary>
+public sealed class DoctorInfo
 {
     [JsonPropertyName("ok")]
     public bool Ok { get; set; }
 
-    [JsonPropertyName("data")]
-    public T? Data { get; set; }
-
-    [JsonPropertyName("error")]
-    public string? Error { get; set; }
-
-    [JsonPropertyName("error_type")]
-    public string? ErrorType { get; set; }
-
-    [JsonPropertyName("traceback")]
-    public string? Traceback { get; set; }
-}
-
-/// <summary>环境诊断信息。</summary>
-public sealed class DoctorInfo
-{
-    [JsonPropertyName("python")]
-    public string Python { get; set; } = "";
-
-    [JsonPropertyName("qwen_tts")]
-    public string? QwenTts { get; set; }
-
-    [JsonPropertyName("faster_qwen3_tts")]
-    public string? FasterQwen3Tts { get; set; }
-
-    [JsonPropertyName("torch")]
-    public string? Torch { get; set; }
-
-    [JsonPropertyName("device")]
-    public string Device { get; set; } = "";
-
     [JsonPropertyName("gpu")]
     public string Gpu { get; set; } = "";
 
-    [JsonPropertyName("vram_gib")]
-    public double VramGib { get; set; }
+    [JsonPropertyName("vram_bytes")]
+    public long VramBytes { get; set; }
 
-    [JsonPropertyName("dtype")]
-    public string Dtype { get; set; } = "";
+    [JsonPropertyName("model_dir")]
+    public string ModelDir { get; set; } = "";
 
-    [JsonPropertyName("attn")]
-    public string Attn { get; set; } = "";
+    [JsonPropertyName("model_key")]
+    public string ModelKey { get; set; } = "";
 
-    [JsonPropertyName("backend")]
-    public string Backend { get; set; } = "";
-
-    [JsonPropertyName("models")]
-    public Dictionary<string, string?> Models { get; set; } = new();
-
-    [JsonPropertyName("languages")]
-    public List<string> Languages { get; set; } = new();
-
-    [JsonPropertyName("speakers")]
-    public List<string> Speakers { get; set; } = new();
+    /// <summary>显存 GiB，便于前端显示。</summary>
+    [JsonIgnore]
+    public double VramGib => VramBytes / 1024.0 / 1024.0 / 1024.0;
 }
 
-/// <summary>音频文件元数据。</summary>
+/// <summary>引擎版本信息（来自 native qtts_version）。</summary>
+public sealed class VersionInfo
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    [JsonPropertyName("version")]
+    public string Version { get; set; } = "";
+
+    [JsonPropertyName("abi")]
+    public int Abi { get; set; }
+
+    [JsonPropertyName("description")]
+    public string Description { get; set; } = "";
+
+    [JsonPropertyName("python")]
+    public bool Python { get; set; }
+}
+
+/// <summary>一次合成产出的音频文件信息。</summary>
 public sealed class AudioInfo
 {
     [JsonPropertyName("path")]
@@ -72,6 +52,9 @@ public sealed class AudioInfo
 
     [JsonPropertyName("name")]
     public string Name { get; set; } = "";
+
+    [JsonPropertyName("url")]
+    public string Url { get; set; } = "";
 
     [JsonPropertyName("duration_s")]
     public double DurationS { get; set; }
@@ -86,81 +69,93 @@ public sealed class AudioInfo
     public long SizeBytes { get; set; }
 }
 
-/// <summary>带音频播放 URL 的结果。</summary>
-public sealed class AudioResult
+/// <summary>合成请求。temperature 为 0 表示 greedy（确定性，便于复现）。</summary>
+public sealed class SynthesisRequest
 {
-    [JsonPropertyName("audio")]
-    public AudioInfo? Audio { get; set; }
-
-    [JsonPropertyName("url")]
-    public string Url { get; set; } = "";
+    public string Text { get; set; } = "";
+    public string Language { get; set; } = "Chinese";
+    public string? Speaker { get; set; }
+    public string? Instruct { get; set; }
+    public float Temperature { get; set; } = 0.9f;
+    public int TopK { get; set; } = 50;
+    public float TopP { get; set; } = 1.0f;
+    public float RepetitionPenalty { get; set; } = 1.05f;
+    public int MaxNewTokens { get; set; } = 1024;
+    public long Seed { get; set; } = 2026;
 }
 
-/// <summary>音色设计结果。</summary>
-public sealed class DesignResult
+/// <summary>角色档案：把一次「音色设计」的 instruct 固化成可复用条目。</summary>
+public sealed class CharacterProfile
 {
-    [JsonPropertyName("draft_id")]
-    public string DraftId { get; set; } = "";
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = "";
 
-    [JsonPropertyName("candidates")]
-    public List<AudioInfo> Candidates { get; set; } = new();
+    [JsonPropertyName("instruct")]
+    public string Instruct { get; set; } = "";
 
-    [JsonPropertyName("message")]
-    public string Message { get; set; } = "";
+    [JsonPropertyName("language")]
+    public string Language { get; set; } = "Chinese";
+
+    [JsonPropertyName("model_key")]
+    public string ModelKey { get; set; } = "voice_design";
+
+    [JsonPropertyName("created_at")]
+    public string CreatedAt { get; set; } = "";
+
+    [JsonPropertyName("sample_text")]
+    public string SampleText { get; set; } = "";
+
+    [JsonPropertyName("sample_url")]
+    public string SampleUrl { get; set; } = "";
 }
 
-/// <summary>预听结果。</summary>
-public sealed class PreviewResult
+/// <summary>模型目录与能力清单。</summary>
+public sealed class CatalogInfo
 {
-    [JsonPropertyName("audio")]
-    public AudioInfo? Audio { get; set; }
+    [JsonPropertyName("model_root")]
+    public string ModelRoot { get; set; } = "";
 
-    [JsonPropertyName("url")]
-    public string Url { get; set; } = "";
+    [JsonPropertyName("current_model")]
+    public string CurrentModel { get; set; } = "";
+
+    [JsonPropertyName("models")]
+    public List<ModelEntry> Models { get; set; } = new();
+
+    [JsonPropertyName("languages")]
+    public List<NamedId> Languages { get; set; } = new();
+
+    [JsonPropertyName("speakers")]
+    public List<NamedId> Speakers { get; set; } = new();
+
+    [JsonPropertyName("capabilities")]
+    public Dictionary<string, bool> Capabilities { get; set; } = new();
 }
 
-/// <summary>角色固化结果。</summary>
-public sealed class CharacterResult
+/// <summary>一个可加载的模型。</summary>
+public sealed class ModelEntry
 {
-    [JsonPropertyName("character")]
-    public string Character { get; set; } = "";
+    [JsonPropertyName("key")]
+    public string Key { get; set; } = "";
 
-    [JsonPropertyName("dir")]
-    public string Dir { get; set; } = "";
+    [JsonPropertyName("dir_name")]
+    public string DirName { get; set; } = "";
 
-    [JsonPropertyName("prompt_file")]
-    public string PromptFile { get; set; } = "";
+    [JsonPropertyName("available")]
+    public bool Available { get; set; }
 
-    [JsonPropertyName("reference_wav")]
-    public string? ReferenceWav { get; set; }
+    [JsonPropertyName("supports_speakers")]
+    public bool SupportsSpeakers { get; set; }
+
+    [JsonPropertyName("supports_instruct")]
+    public bool SupportsInstruct { get; set; }
 }
 
-/// <summary>角色列表结果。</summary>
-public sealed class CharacterListResult
+/// <summary>名称与 id（语言、预置音色）。</summary>
+public sealed class NamedId
 {
-    [JsonPropertyName("characters")]
-    public List<Dictionary<string, object>> Characters { get; set; } = new();
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = "";
 
-    [JsonPropertyName("count")]
-    public int Count { get; set; }
-}
-
-/// <summary>批量合成结果。</summary>
-public sealed class SynthesisResult
-{
-    [JsonPropertyName("files")]
-    public List<AudioInfo> Files { get; set; } = new();
-
-    [JsonPropertyName("urls")]
-    public List<string> Urls { get; set; } = new();
-}
-
-/// <summary>后端切换结果。</summary>
-public sealed class BackendResult
-{
-    [JsonPropertyName("backend")]
-    public string Backend { get; set; } = "";
-
-    [JsonPropertyName("message")]
-    public string Message { get; set; } = "";
+    [JsonPropertyName("id")]
+    public int Id { get; set; }
 }

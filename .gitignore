@@ -26,3 +26,8 @@ logs/
 # OS
 Thumbs.db
 desktop.ini
+
+# 开发期临时文件
+.index_check.js
+.tmp_audio.wav
+*.log

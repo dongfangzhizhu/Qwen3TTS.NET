@@ -3,27 +3,38 @@ using System.Runtime.InteropServices;
 namespace Qwen3TTS.Native;
 
 /// <summary>
-///  native 库 P/Invoke 声明。仅暴露 C ABI，不承载业务逻辑。
+/// native 引擎的 P/Invoke 声明，仅暴露 qtts_* C ABI，不含任何业务逻辑。
+/// 对应 engine/native/include/qtts_native.h。
 /// </summary>
 internal static partial class NativeMethods
 {
-    private const string LibraryName = "qwen3tts_native";
+    private const string LibraryName = "Qwen3TTSNative";
 
-    [LibraryImport(LibraryName, EntryPoint = "q3t_version", StringMarshalling = StringMarshalling.Utf8)]
+    /// <summary>版本与能力探针（无需引擎实例）。返回 JSON 字符串。</summary>
+    [LibraryImport(LibraryName, EntryPoint = "qtts_version")]
     internal static partial IntPtr Version();
 
-    [LibraryImport(LibraryName, EntryPoint = "q3t_create", StringMarshalling = StringMarshalling.Utf8)]
+    /// <summary>创建引擎；失败返回 IntPtr.Zero，细节取 LastError。</summary>
+    [LibraryImport(LibraryName, EntryPoint = "qtts_create", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial IntPtr Create(string configJson);
 
-    [LibraryImport(LibraryName, EntryPoint = "q3t_destroy")]
+    /// <summary>销毁引擎并释放全部显存。</summary>
+    [LibraryImport(LibraryName, EntryPoint = "qtts_destroy")]
     internal static partial void Destroy(IntPtr handle);
 
-    [LibraryImport(LibraryName, EntryPoint = "q3t_call", StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial IntPtr Call(IntPtr handle, string method, string argsJson);
+    /// <summary>诊断信息：GPU 名、显存、模型目录、模型 key。返回 JSON。</summary>
+    [LibraryImport(LibraryName, EntryPoint = "qtts_doctor")]
+    internal static partial IntPtr Doctor(IntPtr handle);
 
-    [LibraryImport(LibraryName, EntryPoint = "q3t_last_error", StringMarshalling = StringMarshalling.Utf8)]
+    /// <summary>合成语音并写出 16-bit PCM WAV；返回 0 表示成功。</summary>
+    [LibraryImport(LibraryName, EntryPoint = "qtts_synthesize", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial int Synthesize(IntPtr handle, string requestJson, string outWavPath);
+
+    /// <summary>最近一次错误文本（需 FreeString 释放）。</summary>
+    [LibraryImport(LibraryName, EntryPoint = "qtts_last_error")]
     internal static partial IntPtr LastError();
 
-    [LibraryImport(LibraryName, EntryPoint = "q3t_free_string")]
+    /// <summary>释放库返回的 UTF-8 字符串。</summary>
+    [LibraryImport(LibraryName, EntryPoint = "qtts_free_string")]
     internal static partial void FreeString(IntPtr value);
 }

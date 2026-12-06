@@ -31,6 +31,34 @@ static const char* dup_string(const char* s)
     return out;
 }
 
+/* 把字符串按 JSON 规则转义后写入 dst。
+ * Windows 路径里的反斜杠必须转成 \\，否则前端 JSON 解析直接失败
+ * （例如 D:\AI\... 中的 \A 是非法转义）。 */
+static void json_escape_into(char* dst, size_t cap, const char* src)
+{
+    size_t o = 0;
+    if (!src) src = "";
+    for (size_t i = 0; src[i] && o + 2 < cap; ++i) {
+        unsigned char ch = (unsigned char)src[i];
+        switch (ch) {
+            case '"':  dst[o++] = '\\'; dst[o++] = '"';  break;
+            case '\\': dst[o++] = '\\'; dst[o++] = '\\'; break;
+            case '\n': dst[o++] = '\\'; dst[o++] = 'n';  break;
+            case '\r': dst[o++] = '\\'; dst[o++] = 'r';  break;
+            case '\t': dst[o++] = '\\'; dst[o++] = 't';  break;
+            default:
+                if (ch < 0x20) {
+                    if (o + 6 >= cap) { dst[o] = '\0'; return; }
+                    o += (size_t)snprintf(dst + o, cap - o, "\\u%04x", ch);
+                } else {
+                    dst[o++] = (char)ch;
+                }
+                break;
+        }
+    }
+    dst[o] = '\0';
+}
+
 struct QttsHandle {
     qtts_gpu_t* gpu;
     qtts_model_t* model;
@@ -133,12 +161,16 @@ const char* qtts_doctor(QttsHandle* handle)
 {
     if (!handle) { set_error("invalid handle"); return NULL; }
     char buffer[2048];
+    char dir_esc[1400];
+    char key_esc[128];
+    json_escape_into(dir_esc, sizeof(dir_esc), handle->model_dir);
+    json_escape_into(key_esc, sizeof(key_esc), handle->model_key);
     snprintf(buffer, sizeof(buffer),
              "{\"ok\":true,\"gpu\":\"%s\",\"vram_bytes\":%llu,"
              "\"model_dir\":\"%s\",\"model_key\":\"%s\"}",
              qtts_gpu_name(handle->gpu),
              (unsigned long long)qtts_gpu_vram_bytes(handle->gpu),
-             handle->model_dir, handle->model_key);
+             dir_esc, key_esc);
     return dup_string(buffer);
 }
 

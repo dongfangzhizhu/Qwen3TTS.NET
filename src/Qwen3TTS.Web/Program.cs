@@ -3,13 +3,13 @@ using Qwen3TTS.Core;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// 允许大体积 base64 wav 通过（单条 11 秒 wav 约 500 KB，批量最多 5 条）。
+// 参考音频上传上限（后续接入复制音色时使用）。
 builder.WebHost.ConfigureKestrel(options =>
 {
-    options.Limits.MaxRequestBodySize = 64 * 1024 * 1024;
+    options.Limits.MaxRequestBodySize = 64L * 1024 * 1024;
 });
 
-// native 宿主是单实例、GPU 串行的，注册为单例并由显式锁保护并发调用。
+// 引擎是单实例、GPU 串行，注册为单例；并发由客户端内部信号量串行化。
 Qwen3TtsClient client;
 try
 {
@@ -17,7 +17,7 @@ try
 }
 catch (Exception exc)
 {
-    Console.Error.WriteLine($"[启动失败] native 宿主初始化失败: {exc.Message}");
+    Console.Error.WriteLine($"[启动失败] 引擎初始化失败: {exc.Message}");
     throw;
 }
 
@@ -33,7 +33,18 @@ var jsonOptions = new JsonSerializerOptions
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-/// <summary>统一错误处理：把 native 异常转成结构化 JSON，前端可直接显示。</summary>
+// 生成音频按文件名映射到输出目录，前端直接用 <audio src> 播放。
+app.MapGet("/audio/{name}", (string name) =>
+{
+    if (name.Contains('/') || name.Contains('\\') || name.Contains(".."))
+    {
+        return Results.BadRequest(new { ok = false, error = "非法文件名" });
+    }
+    string path = Path.Combine(client.AudioDir, name);
+    return File.Exists(path) ? Results.File(path, "audio/wav") : Results.NotFound();
+});
+
+/// <summary>统一错误处理：把异常转成结构化 JSON，前端可直接显示。</summary>
 async Task<IResult> Run(Func<Task<object?>> action)
 {
     try
@@ -52,48 +63,105 @@ async Task<IResult> Run(Func<Task<object?>> action)
     }
 }
 
-app.MapGet("/api/health", () => Results.Json(new
+app.MapGet("/api/health", () =>
 {
-    ok = true,
-    native = Qwen3TtsClient.Version,
-}, jsonOptions));
+    VersionInfo? version = JsonSerializer.Deserialize<VersionInfo>(Qwen3TtsClient.Version, jsonOptions);
+    return Results.Json(new { ok = true, native = version, model = client.CurrentModel }, jsonOptions);
+});
 
 app.MapGet("/api/doctor", () => Run(async () => await client.DoctorAsync()));
 
-app.MapPost("/api/backend", (BackendRequest req) =>
-    Run(async () => await client.SetBackendAsync(req.Backend)));
+app.MapGet("/api/catalog", () => Run(() => Task.FromResult<object?>(client.Catalog())));
 
-app.MapPost("/api/design/generate", (DesignRequest req) =>
-    Run(async () => await client.DesignGenerateAsync(req.RefText, req.Instruct, req.Language, req.Count)));
+app.MapPost("/api/model/switch", (SwitchModelRequest req) =>
+    Run(async () => new { model = await client.SwitchModelAsync(req.ModelKey) }));
 
-app.MapPost("/api/design/preview", (IndexRequest req) =>
-    Run(async () => await client.DesignPreviewAsync(req.Index)));
+// 文本转语音：CustomVoice 预置音色（可叠加 instruct 风格提示）。
+app.MapPost("/api/tts", (TtsRequest req) =>
+    Run(async () =>
+    {
+        var request = req.ToSynthesisRequest();
+        string model = req.ModelKey ?? "custom_voice";
+        AudioInfo audio = await client.SynthesizeAsync(request, model);
+        return audio;
+    }));
 
-app.MapPost("/api/design/finalize", (FinalizeRequest req) =>
-    Run(async () => await client.DesignFinalizeAsync(req.Name, req.Index)));
+// 音色设计：VoiceDesign 模型 + instruct，无预置音色。
+app.MapPost("/api/design", (DesignRequest req) =>
+    Run(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(req.Instruct))
+        {
+            throw new ArgumentException("instruct 不能为空：音色设计需要自然语言描述");
+        }
+        var request = req.ToSynthesisRequest();
+        request.Speaker = null;
+        AudioInfo audio = await client.SynthesizeAsync(request, req.ModelKey ?? "voice_design");
+        return audio;
+    }));
 
-app.MapGet("/api/characters", () => Run(async () => await client.ListCharactersAsync()));
+// 复用音色：按已保存角色档案重建请求（instruct / 语言 / 模型固化在档案里）。
+app.MapPost("/api/reuse/speak", (ReuseSpeakRequest req) =>
+    Run(async () =>
+    {
+        CharacterProfile profile = client.ListCharacters()
+            .FirstOrDefault(c => string.Equals(c.Name, req.Name, StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException($"角色不存在: {req.Name}");
+        var request = new SynthesisRequest
+        {
+            Text = req.Text,
+            Language = string.IsNullOrWhiteSpace(req.Language) ? profile.Language : req.Language,
+            Instruct = profile.Instruct,
+            Temperature = req.Temperature,
+            TopK = req.TopK,
+            TopP = req.TopP,
+            RepetitionPenalty = req.RepetitionPenalty,
+            MaxNewTokens = req.MaxNewTokens,
+            Seed = req.Seed,
+        };
+        return await client.SynthesizeAsync(request, profile.ModelKey);
+    }));
 
-app.MapPost("/api/reuse/speak", (SpeakRequest req) =>
-    Run(async () => await client.ReuseSpeakAsync(req.Role, req.Text)));
+app.MapGet("/api/characters", () => Run(() => Task.FromResult<object?>(new
+{
+    characters = client.ListCharacters(),
+    count = client.ListCharacters().Count,
+})));
 
-app.MapPost("/api/clone/speak", (CloneSpeakRequest req) =>
-    Run(async () => await client.CloneSpeakAsync(req.RefAudio, req.RefText, req.Text, req.Language)));
+app.MapPost("/api/characters", (CharacterRequest req) =>
+    Run(() =>
+    {
+        var profile = new CharacterProfile
+        {
+            Name = req.Name,
+            Instruct = req.Instruct,
+            Language = string.IsNullOrWhiteSpace(req.Language) ? "Chinese" : req.Language,
+            ModelKey = string.IsNullOrWhiteSpace(req.ModelKey) ? "voice_design" : req.ModelKey,
+            SampleText = req.SampleText ?? "",
+            SampleUrl = req.SampleUrl ?? "",
+        };
+        return Task.FromResult<object?>(client.SaveCharacter(profile));
+    }));
 
-app.MapPost("/api/clone/finalize", (CloneFinalizeRequest req) =>
-    Run(async () => await client.CloneFinalizeAsync(req.Name, req.RefAudio, req.RefText, req.Instruct, req.Language)));
+app.MapDelete("/api/characters/{name}", (string name) =>
+    Run(() => Task.FromResult<object?>(new { deleted = client.DeleteCharacter(name) })));
 
-app.MapPost("/api/tts/generate", (TtsRequest req) =>
-    Run(async () => await client.TtsGenerateAsync(req.Text, req.Speaker, req.Language, req.Instruct)));
+// 复制音色：需要 speaker encoder（x-vector）提取音色嵌入，native 侧尚未接入。
+app.MapPost("/api/clone", (CloneRequest _) => Results.Json(new
+{
+    ok = false,
+    error = "复制音色尚未接入：native 侧 speaker encoder（ECAPA-TDNN）与 ICL 提示构造仍在实现中。",
+    error_type = "NotImplemented",
+}, jsonOptions, statusCode: 501));
 
-// 上传参考音频：保存到临时目录，返回绝对路径供 native 侧读取。
+// 参考音频上传：保存到临时目录，供后续复制音色使用。
 app.MapPost("/api/upload", async (IFormFile file) =>
 {
     if (file.Length == 0)
     {
         return Results.BadRequest(new { ok = false, error = "空文件" });
     }
-    string uploadRoot = Path.Combine(Path.GetTempPath(), "qwen3tts-net-uploads");
+    string uploadRoot = Path.Combine(client.Config.OutputRoot, "uploads");
     Directory.CreateDirectory(uploadRoot);
     string ext = Path.GetExtension(file.FileName);
     if (string.IsNullOrEmpty(ext))
@@ -109,15 +177,82 @@ app.MapPost("/api/upload", async (IFormFile file) =>
 }).DisableAntiforgery();
 
 string url = app.Urls.FirstOrDefault() ?? "http://localhost:7860";
-Console.WriteLine($"[Qwen3TTS Web] {url}");
+Console.WriteLine($"[Qwen3TTS Web] {url}  model={client.CurrentModel}");
+Console.WriteLine($"[Qwen3TTS Web] model_root={client.Config.ModelRoot}");
+Console.WriteLine($"[Qwen3TTS Web] output={client.Config.OutputRoot}");
 app.Run();
 
 // ---------------------------------------------------------------- 请求 DTO
-public sealed record BackendRequest(string Backend);
-public sealed record DesignRequest(string RefText, string Instruct, string Language, int Count);
-public sealed record IndexRequest(int Index);
-public sealed record FinalizeRequest(string Name, int Index);
-public sealed record SpeakRequest(string Role, string Text);
-public sealed record CloneSpeakRequest(string RefAudio, string RefText, string Text, string Language);
-public sealed record CloneFinalizeRequest(string Name, string RefAudio, string RefText, string Instruct, string Language);
-public sealed record TtsRequest(string Text, string Speaker, string Language, string Instruct);
+public sealed record SwitchModelRequest(string ModelKey);
+
+/// <summary>合成通用参数。Temperature=0 表示 greedy。</summary>
+public record SynthesisArgs
+{
+    public string Text { get; init; } = "";
+    public string? Language { get; init; } = "Chinese";
+    public float Temperature { get; init; } = 0.9f;
+    public int TopK { get; init; } = 50;
+    public float TopP { get; init; } = 1.0f;
+    public float RepetitionPenalty { get; init; } = 1.05f;
+    public int MaxNewTokens { get; init; } = 1024;
+    public long Seed { get; init; } = 2026;
+
+    public SynthesisRequest ToSynthesisRequest() => new()
+    {
+        Text = Text,
+        Language = string.IsNullOrWhiteSpace(Language) ? "Chinese" : Language!,
+        Temperature = Temperature,
+        TopK = TopK,
+        TopP = TopP,
+        RepetitionPenalty = RepetitionPenalty,
+        MaxNewTokens = MaxNewTokens <= 0 ? 1024 : MaxNewTokens,
+        Seed = Seed,
+    };
+}
+
+public sealed record TtsRequest : SynthesisArgs
+{
+    public string? Speaker { get; init; }
+    public string? Instruct { get; init; }
+    public string? ModelKey { get; init; }
+
+    public new SynthesisRequest ToSynthesisRequest()
+    {
+        SynthesisRequest request = base.ToSynthesisRequest();
+        request.Speaker = string.IsNullOrWhiteSpace(Speaker) ? null : Speaker;
+        request.Instruct = string.IsNullOrWhiteSpace(Instruct) ? null : Instruct;
+        return request;
+    }
+}
+
+public sealed record DesignRequest : SynthesisArgs
+{
+    public string? Instruct { get; init; }
+    public string? ModelKey { get; init; }
+
+    public new SynthesisRequest ToSynthesisRequest()
+    {
+        SynthesisRequest request = base.ToSynthesisRequest();
+        request.Instruct = Instruct;
+        return request;
+    }
+}
+
+public sealed record ReuseSpeakRequest : SynthesisArgs
+{
+    public string Name { get; init; } = "";
+}
+
+public sealed record CharacterRequest(
+    string Name,
+    string Instruct,
+    string? Language,
+    string? ModelKey,
+    string? SampleText,
+    string? SampleUrl);
+
+public sealed record CloneRequest(
+    string? RefAudio,
+    string? RefText,
+    string? Text,
+    string? Language);

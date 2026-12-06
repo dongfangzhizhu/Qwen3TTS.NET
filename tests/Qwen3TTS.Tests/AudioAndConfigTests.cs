@@ -1,0 +1,95 @@
+using System.Text;
+using Qwen3TTS.Core;
+using NUnit.Framework;
+
+namespace Qwen3TTS.Tests;
+
+/// <summary>
+/// 纯托管侧的单元测试：WAV 解析与配置序列化。
+/// 不构造 Qwen3TtsClient，避免测试进程加载 3.8 GB 权重。
+/// </summary>
+[TestFixture]
+public sealed class AudioAndConfigTests
+{
+    private static string WriteWav(string path, int sampleRate, short[] samples)
+    {
+        using var stream = File.Create(path);
+        using var writer = new BinaryWriter(stream);
+        int dataBytes = samples.Length * 2;
+        writer.Write(Encoding.ASCII.GetBytes("RIFF"));
+        writer.Write(36 + dataBytes);
+        writer.Write(Encoding.ASCII.GetBytes("WAVE"));
+        writer.Write(Encoding.ASCII.GetBytes("fmt "));
+        writer.Write(16);
+        writer.Write((short)1);          // PCM
+        writer.Write((short)1);          // mono
+        writer.Write(sampleRate);
+        writer.Write(sampleRate * 2);
+        writer.Write((short)2);
+        writer.Write((short)16);
+        writer.Write(Encoding.ASCII.GetBytes("data"));
+        writer.Write(dataBytes);
+        foreach (short sample in samples)
+        {
+            writer.Write(sample);
+        }
+        return path;
+    }
+
+    [Test]
+    public void DescribeWav_ReadsDurationAndPeak()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"qtts_test_{Guid.NewGuid():N}.wav");
+        try
+        {
+            // 24000 Hz 下 0.5 秒 = 12000 个采样；峰值取 0.5 满量程
+            short[] samples = new short[12000];
+            samples[0] = 16384;
+            WriteWav(path, 24000, samples);
+
+            AudioInfo info = Qwen3TtsClient.DescribeWav(path);
+
+            Assert.That(info.SampleRate, Is.EqualTo(24000));
+            Assert.That(info.DurationS, Is.EqualTo(0.5).Within(0.01));
+            Assert.That(info.Peak, Is.EqualTo(0.5).Within(0.01));
+            Assert.That(info.Url, Is.EqualTo("/audio/" + Path.GetFileName(path)));
+            Assert.That(info.SizeBytes, Is.GreaterThan(44));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Test]
+    public void DescribeWav_RejectsNonRiff()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"qtts_bad_{Guid.NewGuid():N}.wav");
+        try
+        {
+            File.WriteAllBytes(path, Encoding.ASCII.GetBytes("not a wav file at all, definitely long enough"));
+            Assert.Throws<InvalidDataException>(() => Qwen3TtsClient.DescribeWav(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Test]
+    public void HostConfig_ToJsonCarriesEngineFields()
+    {
+        var config = new HostConfig
+        {
+            ModelRoot = "/models",
+            ModelKey = "custom_voice",
+            Device = 1,
+        };
+
+        string json = config.ToJson();
+
+        Assert.That(json, Does.Contain("\"model_root\":\"/models\""));
+        Assert.That(json, Does.Contain("\"model_key\":\"custom_voice\""));
+        Assert.That(json, Does.Contain("\"device\":1"));
+    }
+}
