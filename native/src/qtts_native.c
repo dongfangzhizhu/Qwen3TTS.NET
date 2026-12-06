@@ -1,0 +1,212 @@
+/* Qwen3TTS native C ABI -- thin wrapper over engine/. */
+#include "qtts_native.h"
+#include "qtts.h"
+
+#include "../src/cJSON.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#  define PATH_SEP '\\'
+#else
+#  define PATH_SEP '/'
+#endif
+
+static char g_last_error[2048] = "";
+
+static void set_error(const char* message)
+{
+    snprintf(g_last_error, sizeof(g_last_error), "%s", message ? message : "");
+}
+
+static const char* dup_string(const char* s)
+{
+    if (!s) return NULL;
+    size_t n = strlen(s) + 1;
+    char* out = (char*)malloc(n);
+    if (out) memcpy(out, s, n);
+    return out;
+}
+
+struct QttsHandle {
+    qtts_gpu_t* gpu;
+    qtts_model_t* model;
+    char model_dir[1024];
+    char model_key[64];
+};
+
+const char* qtts_version(void)
+{
+    return dup_string(
+        "{\"ok\":true,\"version\":\"1.0.0\",\"abi\":1,"
+        "\"description\":\"Qwen3TTS pure C/CUDA native engine\","
+        "\"python\":false}");
+}
+
+QttsHandle* qtts_create(const char* config_json)
+{
+    set_error("");
+    if (!config_json) { set_error("config_json is NULL"); return NULL; }
+
+    cJSON* root = cJSON_Parse(config_json);
+    if (!root) { set_error("invalid config JSON"); return NULL; }
+
+    const cJSON* model_root = cJSON_GetObjectItemCaseSensitive(root, "model_root");
+    const cJSON* model_key = cJSON_GetObjectItemCaseSensitive(root, "model_key");
+    const cJSON* device_node = cJSON_GetObjectItemCaseSensitive(root, "device");
+    if (!model_root || !cJSON_IsString(model_root) ||
+        !model_key || !cJSON_IsString(model_key)) {
+        cJSON_Delete(root);
+        set_error("config requires string model_root and model_key");
+        return NULL;
+    }
+
+    int device = 0;
+    if (device_node && cJSON_IsNumber(device_node)) device = (int)device_node->valuedouble;
+
+    /* Map internal keys to official model directory names. */
+    const char* dir_name = NULL;
+    const char* key = model_key->valuestring;
+    if (!strcmp(key, "base")) dir_name = "Qwen3-TTS-12Hz-1.7B-Base";
+    else if (!strcmp(key, "voice_design")) dir_name = "Qwen3-TTS-12Hz-1.7B-VoiceDesign";
+    else if (!strcmp(key, "custom_voice")) dir_name = "Qwen3-TTS-12Hz-1.7B-CustomVoice";
+    else if (!strcmp(key, "base_small")) dir_name = "Qwen3-TTS-12Hz-0.6B-Base";
+    else if (!strcmp(key, "custom_voice_small")) dir_name = "Qwen3-TTS-12Hz-0.6B-CustomVoice";
+    if (!dir_name) {
+        cJSON_Delete(root);
+        set_error("unknown model_key");
+        return NULL;
+    }
+    char model_dir[1024];
+    snprintf(model_dir, sizeof(model_dir), "%s%c%s",
+             model_root->valuestring, PATH_SEP, dir_name);
+    cJSON_Delete(root);
+
+    QttsHandle* handle = (QttsHandle*)calloc(1, sizeof(*handle));
+    if (!handle) { set_error("out of memory"); return NULL; }
+    snprintf(handle->model_dir, sizeof(handle->model_dir), "%s", model_dir);
+    snprintf(handle->model_key, sizeof(handle->model_key), "%s", model_key->valuestring);
+
+    qtts_status_t st = qtts_gpu_init(&handle->gpu, device);
+    if (st != QTTS_OK) {
+        snprintf(g_last_error, sizeof(g_last_error), "GPU init failed: %s", qtts_status_name(st));
+        free(handle);
+        return NULL;
+    }
+
+    st = qtts_model_load(&handle->model, handle->gpu, model_dir);
+    if (st != QTTS_OK) {
+        snprintf(g_last_error, sizeof(g_last_error), "model load failed: %s (%s)",
+                 qtts_status_name(st), model_dir);
+        qtts_gpu_free(handle->gpu);
+        free(handle);
+        return NULL;
+    }
+    return handle;
+}
+
+void qtts_destroy(QttsHandle* handle)
+{
+    if (!handle) return;
+    qtts_model_free(handle->model);
+    qtts_gpu_free(handle->gpu);
+    free(handle);
+}
+
+const char* qtts_doctor(QttsHandle* handle)
+{
+    if (!handle) { set_error("invalid handle"); return NULL; }
+    char buffer[2048];
+    snprintf(buffer, sizeof(buffer),
+             "{\"ok\":true,\"gpu\":\"%s\",\"vram_bytes\":%llu,"
+             "\"model_dir\":\"%s\",\"model_key\":\"%s\"}",
+             qtts_gpu_name(handle->gpu),
+             (unsigned long long)qtts_gpu_vram_bytes(handle->gpu),
+             handle->model_dir, handle->model_key);
+    return dup_string(buffer);
+}
+
+int qtts_synthesize(QttsHandle* handle, const char* request_json, const char* out_wav_path)
+{
+    if (!handle || !request_json || !out_wav_path) {
+        set_error("synthesize requires handle, request_json and out_wav_path");
+        return QTTS_E_INVALID_ARG;
+    }
+    set_error("");
+
+    cJSON* root = cJSON_Parse(request_json);
+    if (!root) { set_error("invalid request JSON"); return QTTS_E_PARSE; }
+
+    qtts_generate_request_t req;
+    memset(&req, 0, sizeof(req));
+    const cJSON* n;
+
+#define GET_STR(field, key)                                                    \
+    do {                                                                       \
+        n = cJSON_GetObjectItemCaseSensitive(root, key);                        \
+        req.field = (n && cJSON_IsString(n)) ? n->valuestring : NULL;           \
+    } while (0)
+#define GET_NUM(field, key, default_value)                                     \
+    do {                                                                       \
+        n = cJSON_GetObjectItemCaseSensitive(root, key);                        \
+        req.field = (n && cJSON_IsNumber(n)) ? (float)n->valuedouble            \
+                                             : (default_value);                 \
+    } while (0)
+
+    GET_STR(text, "text");
+    GET_STR(language, "language");
+    GET_STR(ref_audio_path, "ref_audio");
+    GET_STR(ref_text, "ref_text");
+    GET_STR(instruct, "instruct");
+    GET_STR(speaker, "speaker");
+    GET_NUM(temperature, "temperature", 0.9f);
+    n = cJSON_GetObjectItemCaseSensitive(root, "top_k");
+    req.top_k = (n && cJSON_IsNumber(n)) ? (int)n->valuedouble : 50;
+    GET_NUM(top_p, "top_p", 1.0f);
+    GET_NUM(repetition_penalty, "repetition_penalty", 1.05f);
+    n = cJSON_GetObjectItemCaseSensitive(root, "max_new_tokens");
+    req.max_new_tokens = (n && cJSON_IsNumber(n)) ? (int)n->valuedouble : 2048;
+    n = cJSON_GetObjectItemCaseSensitive(root, "seed");
+    req.seed = (n && cJSON_IsNumber(n)) ? (uint64_t)n->valuedouble : 2026u;
+#undef GET_STR
+#undef GET_NUM
+
+    if (!req.text || !*req.text) { cJSON_Delete(root); set_error("text is required"); return QTTS_E_INVALID_ARG; }
+    if (!req.language) req.language = "Chinese";
+
+    /* Select the pipeline by model key until voice-design weights are loaded. */
+    qtts_audio_t audio = {0};
+    qtts_status_t st;
+    if (!strcmp(handle->model_key, "voice_design")) {
+        st = qtts_generate_voice_design(handle->model, &req, &audio);
+    } else if (!strcmp(handle->model_key, "custom_voice") ||
+               !strcmp(handle->model_key, "custom_voice_small")) {
+        st = qtts_generate_custom_voice(handle->model, &req, &audio);
+    } else {
+        st = qtts_generate_clone(handle->model, &req, &audio);
+    }
+    cJSON_Delete(root);
+    if (st != QTTS_OK) {
+        snprintf(g_last_error, sizeof(g_last_error), "generation failed: %s", qtts_status_name(st));
+        return st;
+    }
+
+    st = qtts_write_wav(out_wav_path, &audio);
+    qtts_audio_free(&audio);
+    if (st != QTTS_OK) {
+        snprintf(g_last_error, sizeof(g_last_error), "WAV write failed: %s", qtts_status_name(st));
+    }
+    return st;
+}
+
+const char* qtts_last_error(void)
+{
+    return dup_string(g_last_error);
+}
+
+void qtts_free_string(const char* s)
+{
+    if (s) free((void*)s);
+}

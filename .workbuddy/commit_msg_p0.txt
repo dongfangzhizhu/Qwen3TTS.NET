@@ -1,0 +1,10 @@
+P0: native C/CUDA 工程骨架与 C 层可编译验证
+
+- 按 QwenZImage.NET 范式建立 engine/native/src 三层结构
+- C 层：safetensors mmap 加载、config 解析、Qwen2 BPE 分词、
+  talker/predictor 权重加载、WAV 写入、C ABI
+- CUDA 层：RMSNorm/RoPE/GQA/SwiGLU/采样 kernels，设备管理与上传
+- vendored qwen-tts 上游源码作为实现规格参考
+- 验证：GCC -Wall -Wextra 编译 7 个 C 文件全部通过，
+  链接生成 Qwen3TTSNative.dll（196749 字节）
+- 注意：当前沙箱禁止 reg.exe，nvcc 无法运行；CUDA 部分待真实终端编译

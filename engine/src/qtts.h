@@ -1,0 +1,169 @@
+/* Qwen3-TTS native engine -- internal API.
+ *
+ * Pure C + CUDA. No Python, no libtorch. Layout mirrors the vendored
+ * QwenZImage.NET engine (qzen.h) so the same build/ABI conventions apply.
+ *
+ * All symbols here are internal to the shared library; only the qtts_* C ABI
+ * declared in native/include/qtts_native.h is exported.
+ */
+#ifndef QTTS_H
+#define QTTS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---------------------------------------------------------------- error */
+typedef enum {
+    QTTS_OK = 0,
+    QTTS_E_INVALID_ARG = 1,
+    QTTS_E_IO = 2,
+    QTTS_E_PARSE = 3,
+    QTTS_E_CUDA = 4,
+    QTTS_E_MODEL = 5,
+    QTTS_E_UNSUPPORTED = 6,
+    QTTS_E_OOM = 7,
+} qtts_status_t;
+
+const char* qtts_status_name(qtts_status_t status);
+
+/* ---------------------------------------------------------------- tensor */
+/* bf16 is stored as raw uint16_t (IEEE 754 binary16 with bf16 exponent). */
+typedef enum {
+    QTTS_DTYPE_F32 = 0,
+    QTTS_DTYPE_BF16 = 1,
+    QTTS_DTYPE_F16 = 2,
+    QTTS_DTYPE_I64 = 3,
+} qtts_dtype_t;
+
+typedef struct {
+    char name[160];
+    qtts_dtype_t dtype;
+    int64_t shape[4];
+    int ndim;
+    size_t offset;   /* byte offset in the safetensors data block */
+    size_t nbytes;
+} qtts_tensor_meta_t;
+
+typedef struct {
+    qtts_tensor_meta_t* items;
+    size_t count;
+    unsigned char* data;     /* memory-mapped safetensors data block (host) */
+    size_t data_size;
+    unsigned char* map_base; /* exact mapping base returned by mmap/MapViewOfFile */
+    size_t map_len;          /* exact mapped length */
+} qtts_safetensors_t;
+
+qtts_status_t qtts_safetensors_open(qtts_safetensors_t* out, const char* path);
+void qtts_safetensors_close(qtts_safetensors_t* st);
+const qtts_tensor_meta_t* qtts_safetensors_find(const qtts_safetensors_t* st, const char* name);
+
+/* ---------------------------------------------------------------- config */
+#define QTTS_MAX_LAYERS 32
+#define QTTS_MAX_CODE_GROUPS 16
+
+typedef struct {
+    int hidden_size;
+    int intermediate_size;
+    int num_attention_heads;
+    int num_key_value_heads;
+    int head_dim;
+    int num_hidden_layers;
+    int vocab_size;
+    int max_position_embeddings;
+    float rms_norm_eps;
+    float rope_theta;
+    int rope_interleaved;
+    int mrope_section[3];
+    int num_code_groups;
+} qtts_talker_cfg_t;
+
+typedef struct {
+    qtts_talker_cfg_t talker;
+    qtts_talker_cfg_t predictor;
+    int codec_eos_token_id;
+    int codec_pad_id;
+    int codec_bos_id;
+    int text_vocab_size;
+    int speaker_enc_dim;
+    int speaker_sample_rate;
+    int output_sample_rate;   /* 24000 */
+    int codec_frame_rate;     /* 12 */
+} qtts_model_cfg_t;
+
+qtts_status_t qtts_config_load(qtts_model_cfg_t* out, const char* config_json_path);
+
+/* ---------------------------------------------------------------- gpu tensor */
+/* Device tensor: contiguous, row-major, owned by the engine. */
+typedef struct {
+    void* dptr;
+    size_t bytes;
+    int64_t shape[4];
+    int ndim;
+    qtts_dtype_t dtype;
+} qtts_device_tensor_t;
+
+typedef struct qtts_gpu_s qtts_gpu_t;
+
+qtts_status_t qtts_gpu_init(qtts_gpu_t** out, int device_index);
+void qtts_gpu_free(qtts_gpu_t* gpu);
+const char* qtts_gpu_name(const qtts_gpu_t* gpu);
+size_t qtts_gpu_vram_bytes(const qtts_gpu_t* gpu);
+
+/* Load a safetensors host tensor onto the GPU (dtype conversion if needed). */
+qtts_status_t qtts_gpu_upload(qtts_gpu_t* gpu, qtts_device_tensor_t* dst,
+                              const qtts_safetensors_t* st, const char* name,
+                              qtts_dtype_t want_dtype);
+void qtts_gpu_tensor_free(qtts_gpu_t* gpu, qtts_device_tensor_t* t);
+
+/* ---------------------------------------------------------------- model */
+typedef struct qtts_model_s qtts_model_t;
+
+qtts_status_t qtts_model_load(qtts_model_t** out, qtts_gpu_t* gpu,
+                              const char* model_dir);
+void qtts_model_free(qtts_model_t* model);
+
+/* ---------------------------------------------------------------- pipeline */
+typedef struct {
+    const char* text;
+    const char* language;
+    const char* ref_audio_path;   /* NULL for CustomVoice / VoiceDesign */
+    const char* ref_text;
+    const char* instruct;
+    const char* speaker;
+    float temperature;
+    int top_k;
+    float top_p;
+    float repetition_penalty;
+    int max_new_tokens;
+    uint64_t seed;
+} qtts_generate_request_t;
+
+typedef struct {
+    float* samples;     /* host PCM float32, mono */
+    size_t count;
+    int sample_rate;
+} qtts_audio_t;
+
+qtts_status_t qtts_generate_clone(qtts_model_t* model,
+                                  const qtts_generate_request_t* req,
+                                  qtts_audio_t* out);
+qtts_status_t qtts_generate_custom_voice(qtts_model_t* model,
+                                         const qtts_generate_request_t* req,
+                                         qtts_audio_t* out);
+qtts_status_t qtts_generate_voice_design(qtts_model_t* model,
+                                         const qtts_generate_request_t* req,
+                                         qtts_audio_t* out);
+void qtts_audio_free(qtts_audio_t* audio);
+
+/* WAV encoding (host side, 16-bit PCM). */
+qtts_status_t qtts_write_wav(const char* path, const qtts_audio_t* audio);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* QTTS_H */

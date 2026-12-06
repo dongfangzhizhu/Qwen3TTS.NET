@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Qwen3TTS Studio · .NET</title>
+  <style>
+    :root {
+      --bg: #0f1117; --panel: #1a1d27; --panel2: #232734; --line: #313647;
+      --text: #e8eaf0; --muted: #9aa0b4; --accent: #6c8cff; --accent2: #8a6cff;
+      --ok: #4ec9a0; --err: #ff6b7a;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+      font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+    header { padding: 18px 28px; border-bottom: 1px solid var(--line); background: var(--panel); }
+    header h1 { margin: 0; font-size: 20px; }
+    header .meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .wrap { max-width: 1080px; margin: 24px auto; padding: 0 20px; }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 18px; }
+    .tab { padding: 9px 18px; border: 1px solid var(--line); border-radius: 8px;
+      background: var(--panel); color: var(--muted); cursor: pointer; }
+    .tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .panel { display: none; background: var(--panel); border: 1px solid var(--line);
+      border-radius: 12px; padding: 22px; }
+    .panel.active { display: block; }
+    label { display: block; color: var(--muted); margin: 12px 0 6px; font-size: 13px; }
+    input, textarea, select { width: 100%; background: var(--panel2); color: var(--text);
+      border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+      font: inherit; outline: none; }
+    input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+    textarea { resize: vertical; min-height: 76px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    button { margin-top: 16px; padding: 10px 20px; border: 0; border-radius: 8px;
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      color: #fff; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    button.ghost { background: var(--panel2); border: 1px solid var(--line); }
+    .status { margin-top: 16px; padding: 12px; background: var(--panel2);
+      border-radius: 8px; white-space: pre-wrap; min-height: 42px; color: var(--muted); }
+    .status.err { color: var(--err); }
+    .status.ok { color: var(--ok); }
+    audio { width: 100%; margin-top: 12px; }
+    .list { margin-top: 12px; font-size: 13px; color: var(--muted); white-space: pre-wrap; }
+    .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+    .pill { display: inline-block; padding: 2px 10px; border-radius: 12px;
+      background: var(--panel2); color: var(--ok); font-size: 12px; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>Qwen3TTS Studio <span class="pill">.NET + Native</span></h1>
+  <div class="meta" id="meta">正在检测环境…</div>
+</header>
+<div class="wrap">
+  <div class="tabs">
+    <div class="tab active" data-tab="design">① 音色设计</div>
+    <div class="tab" data-tab="reuse">② 复用音色</div>
+    <div class="tab" data-tab="clone">③ 复制音色</div>
+    <div class="tab" data-tab="tts">④ 文本转语音</div>
+    <div class="tab" data-tab="diag">环境诊断</div>
+  </div>
+
+  <!-- ① 音色设计 -->
+  <section class="panel active" id="design">
+    <div class="row">
+      <div><label>参考文本（约 3–8 秒，需能被准确读出）</label>
+        <textarea id="d_ref">你好，今天想和你分享一个小小的发现。</textarea></div>
+      <div><label>语言</label><select id="d_lang"></select></div>
+    </div>
+    <label>音色描述</label>
+    <textarea id="d_instruct">二十五岁左右的女性，声音清亮温润，语速适中偏慢，尾音略带笑意，整体给人安静可靠的感觉。</textarea>
+    <div class="row">
+      <div><label>候选数量（1–5）</label><input id="d_count" type="number" value="1" min="1" max="5" /></div>
+      <div><label>推理后端（影响角色合成/复制）</label>
+        <select id="backend"><option value="standard">standard（官方）</option><option value="faster">faster（CUDA Graph）</option></select></div>
+    </div>
+    <button id="d_gen">生成候选音色</button>
+    <label>试听候选</label><select id="d_choice"></select><audio id="d_audio" controls></audio>
+    <div class="row">
+      <div><label>角色名</label><input id="d_name" placeholder="例如：温柔旁白" /></div>
+      <div style="display:flex;align-items:flex-end"><button id="d_fin" class="ghost">固化为角色</button></div>
+    </div>
+    <div class="status" id="d_status"></div>
+  </section>
+
+  <!-- ② 复用音色 -->
+  <section class="panel" id="reuse">
+    <div class="row">
+      <div><label>已固化角色</label><select id="r_role"></select></div>
+      <div style="display:flex;align-items:flex-end"><button id="r_refresh" class="ghost">刷新角色列表</button></div>
+    </div>
+    <div class="list" id="r_list"></div>
+    <label>要合成的文本（每行一句）</label>
+    <textarea id="r_text" style="min-height:110px">清晨的光从窗帘缝里漏进来，落在桌角那本翻旧的书上。
+她轻轻笑了一下，说，其实答案一直都在那里。</textarea>
+    <button id="r_gen">合成语音</button><audio id="r_audio" controls></audio>
+    <div class="status" id="r_status"></div>
+  </section>
+
+  <!-- ③ 复制音色 -->
+  <section class="panel" id="clone">
+    <label>参考音频（上传）</label><input id="c_file" type="file" accept="audio/*" />
+    <label>参考音频的原文</label><textarea id="c_ref"></textarea>
+    <div class="row">
+      <div><label>要合成的文本</label><textarea id="c_text"></textarea></div>
+      <div><label>语言</label><select id="c_lang"></select></div>
+    </div>
+    <button id="c_gen">直接克隆合成</button><audio id="c_audio" controls></audio>
+    <div class="status" id="c_status"></div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:24px 0" />
+    <div class="row">
+      <div><label>固化为角色名</label><input id="c_name" /></div>
+      <div><label>音色描述（可留空）</label><input id="c_instruct" /></div>
+    </div>
+    <button id="c_fin" class="ghost">复制并固化为角色</button>
+    <div class="status" id="c_fin_status"></div>
+  </section>
+
+  <!-- ④ 文本转语音 -->
+  <section class="panel" id="tts">
+    <div class="row">
+      <div><label>预置音色</label><select id="t_speaker"></select></div>
+      <div><label>语言</label><select id="t_lang"></select></div>
+    </div>
+    <label>文本（每行一句）</label>
+    <textarea id="t_text" style="min-height:110px">其实我真的有发现，我是一个特别善于观察别人情绪的人。</textarea>
+    <label>风格指令（可选）</label><input id="t_instruct" placeholder="例如：用特别温柔的语气说" />
+    <button id="t_gen">合成语音</button><audio id="t_audio" controls></audio>
+    <div class="status" id="t_status"></div>
+  </section>
+
+  <!-- 环境诊断 -->
+  <section class="panel" id="diag">
+    <button id="diag_btn" class="ghost">刷新诊断信息</button>
+    <div class="status" id="diag_status"></div>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let candidates = [];
+let uploadedPath = "";
+
+function setStatus(id, text, kind = "") {
+  const el = $(id);
+  el.textContent = text;
+  el.className = "status " + kind;
+}
+
+async function api(path, body, method = "POST") {
+  const opt = { method, headers: {} };
+  if (body !== undefined) {
+    opt.headers["Content-Type"] = "application/json";
+    opt.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opt);
+  const json = await res.json();
+  if (!json.ok) throw new Error(json.error || "请求失败");
+  return json.data;
+}
+
+function fillSelect(el, items, first) {
+  el.innerHTML = "";
+  (items || []).forEach(v => {
+    const o = document.createElement("option");
+    o.value = v; o.textContent = v;
+    el.appendChild(o);
+  });
+  if (first && items && items.length) el.value = first;
+}
+
+function play(el, url) { if (url) { el.src = url; el.load(); } }
+
+// -------- 初始化 --------
+(async () => {
+  try {
+    const info = await api("/api/doctor", undefined, "GET");
+    fillSelect($("d_lang"), info.languages, "Chinese");
+    fillSelect($("c_lang"), info.languages, "Chinese");
+    fillSelect($("t_lang"), info.languages, "Chinese");
+    fillSelect($("t_speaker"), info.speakers, "Vivian");
+    $("meta").textContent = `${info.device} · ${info.gpu} · ${info.vram_gib} GiB · bf16 · ${info.attn} · 后端 ${info.backend}`;
+    renderDiag(info);
+    await refreshRoles();
+  } catch (e) {
+    $("meta").textContent = "环境检测失败：" + e.message;
+  }
+})();
+
+function renderDiag(info) {
+  const lines = [
+    `Python: ${info.python} · qwen-tts ${info.qwen_tts || "未装"} · torch ${info.torch || "未装"}`,
+    `GPU: ${info.gpu} · ${info.vram_gib} GiB · dtype ${info.dtype} · 注意力 ${info.attn}`,
+    `推理后端: ${info.backend}`,
+    "",
+    "模型权重:"
+  ];
+  for (const [k, v] of Object.entries(info.models || {})) lines.push(`  ${k.padEnd(20)} ${v || "缺失"}`);
+  setStatus("diag_status", lines.join("\n"), "ok");
+}
+
+// -------- 页签切换 --------
+document.querySelectorAll(".tab").forEach(tab => {
+  tab.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+    tab.classList.add("active");
+    $(tab.dataset.tab).classList.add("active");
+  });
+});
+
+// -------- 后端切换 --------
+$("backend").addEventListener("change", async (e) => {
+  try {
+    const r = await api("/api/backend", { backend: e.target.value });
+    setStatus("d_status", r.message, "ok");
+  } catch (err) { setStatus("d_status", err.message, "err"); }
+});
+
+// -------- ① 音色设计 --------
+$("d_gen").addEventListener("click", async () => {
+  const btn = $("d_gen"); btn.disabled = true;
+  setStatus("d_status", "正在生成候选音色，请稍候…");
+  try {
+    const r = await api("/api/design/generate", {
+      ref_text: $("d_ref").value, instruct: $("d_instruct").value,
+      language: $("d_lang").value, count: parseInt($("d_count").value || "1")
+    });
+    candidates = r.candidates || [];
+    $("d_choice").innerHTML = "";
+    candidates.forEach((c, i) => {
+      const o = document.createElement("option");
+      o.value = String(i); o.textContent = `候选 ${i + 1} · ${c.duration_s}s`;
+      $("d_choice").appendChild(o);
+    });
+    if (candidates.length) {
+      const p = await api("/api/design/preview", { index: 0 });
+      play($("d_audio"), p.url);
+    }
+    setStatus("d_status", r.message, "ok");
+  } catch (e) { setStatus("d_status", e.message, "err"); }
+  finally { btn.disabled = false; }
+});
+
+$("d_choice").addEventListener("change", async () => {
+  try {
+    const p = await api("/api/design/preview", { index: parseInt($("d_choice").value) });
+    play($("d_audio"), p.url);
+  } catch (e) { setStatus("d_status", e.message, "err"); }
+});
+
+$("d_fin").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/design/finalize", {
+      name: $("d_name").value.trim(), index: parseInt($("d_choice").value || "0")
+    });
+    setStatus("d_status", `角色 [${r.character}] 已固化\n目录: ${r.dir}`, "ok");
+    await refreshRoles();
+  } catch (e) { setStatus("d_status", e.message, "err"); }
+});
+
+// -------- ② 复用音色 --------
+async function refreshRoles() {
+  try {
+    const r = await api("/api/characters", undefined, "GET");
+    fillSelect($("r_role"), (r.characters || []).map(c => c.name), null);
+    $("r_list").textContent = (r.characters || []).map(c =>
+      `${c.name}  [${c.language}]  ${(c.instruct || "").slice(0, 40)}`).join("\n") || "（暂无角色）";
+  } catch (e) { setStatus("r_status", e.message, "err"); }
+}
+$("r_refresh").addEventListener("click", refreshRoles);
+
+$("r_gen").addEventListener("click", async () => {
+  const btn = $("r_gen"); btn.disabled = true;
+  setStatus("r_status", "正在合成，请稍候…");
+  try {
+    const r = await api("/api/reuse/speak", { role: $("r_role").value, text: $("r_text").value });
+    if (r.urls && r.urls.length) play($("r_audio"), r.urls[0]);
+    setStatus("r_status", (r.files || []).map(f =>
+      `${f.name}  ${f.duration_s}s  ${f.sample_rate}Hz  peak=${f.peak}`).join("\n"), "ok");
+  } catch (e) { setStatus("r_status", e.message, "err"); }
+  finally { btn.disabled = false; }
+});
+
+// -------- ③ 复制音色 --------
+$("c_file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  setStatus("c_status", "正在上传参考音频…");
+  const form = new FormData(); form.append("file", file);
+  try {
+    const res = await fetch("/api/upload", { method: "POST", body: form });
+    const json = await res.json();
+    if (!json.ok) throw new Error(json.error);
+    uploadedPath = json.data.path;
+    setStatus("c_status", `已上传: ${file.name}`, "ok");
+  } catch (err) { setStatus("c_status", err.message, "err"); }
+});
+
+$("c_gen").addEventListener("click", async () => {
+  const btn = $("c_gen"); btn.disabled = true;
+  setStatus("c_status", "正在克隆合成，请稍候…");
+  try {
+    const r = await api("/api/clone/speak", {
+      ref_audio: uploadedPath, ref_text: $("c_ref").value.trim(),
+      text: $("c_text").value.trim(), language: $("c_lang").value
+    });
+    play($("c_audio"), r.url);
+    setStatus("c_status", `${r.audio.name}  ${r.audio.duration_s}s  peak=${r.audio.peak}`, "ok");
+  } catch (e) { setStatus("c_status", e.message, "err"); }
+  finally { btn.disabled = false; }
+});
+
+$("c_fin").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/clone/finalize", {
+      name: $("c_name").value.trim(), ref_audio: uploadedPath,
+      ref_text: $("c_ref").value.trim(), instruct: $("c_instruct").value.trim(),
+      language: $("c_lang").value
+    });
+    setStatus("c_fin_status", `角色 [${r.character}] 已固化于 ${r.dir}`, "ok");
+    await refreshRoles();
+  } catch (e) { setStatus("c_fin_status", e.message, "err"); }
+});
+
+// -------- ④ 文本转语音 --------
+$("t_gen").addEventListener("click", async () => {
+  const btn = $("t_gen"); btn.disabled = true;
+  setStatus("t_status", "正在合成，请稍候…");
+  try {
+    const r = await api("/api/tts/generate", {
+      text: $("t_text").value.trim(), speaker: $("t_speaker").value,
+      language: $("t_lang").value, instruct: $("t_instruct").value.trim()
+    });
+    play($("t_audio"), r.url);
+    setStatus("t_status", `${r.audio.name}  ${r.audio.duration_s}s  peak=${r.audio.peak}`, "ok");
+  } catch (e) { setStatus("t_status", e.message, "err"); }
+  finally { btn.disabled = false; }
+});
+
+// -------- 诊断 --------
+$("diag_btn").addEventListener("click", async () => {
+  try { renderDiag(await api("/api/doctor", undefined, "GET")); }
+  catch (e) { setStatus("diag_status", e.message, "err"); }
+});
+</script>
+</body>
+</html>

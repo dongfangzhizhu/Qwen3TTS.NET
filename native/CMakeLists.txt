@@ -1,0 +1,93 @@
+cmake_minimum_required(VERSION 3.20)
+
+# Pure C host ABI + C/CUDA engine. C is enabled first so CMake's MSVC probe
+# never compiles a C++ test program (avoids rc.exe/registry issues).
+project(Qwen3TTSNative VERSION 1.0.0 LANGUAGES C
+        DESCRIPTION "Qwen3-TTS pure C/CUDA native engine")
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(QTTS_WITH_CUDA "Build with the real CUDA engine" ON)
+option(QTTS_BUILD_TESTS "Build ABI smoke tests" ON)
+
+include(CheckLanguage)
+check_language(CUDA)
+if(QTTS_WITH_CUDA AND CMAKE_CUDA_COMPILER)
+  enable_language(CUDA)
+  set(QTTS_HAS_CUDA 1)
+else()
+  message(STATUS "CUDA compiler unavailable: building stub backend")
+  set(QTTS_HAS_CUDA 0)
+endif()
+
+set(QTTS_CUDA_ARCH "89" CACHE STRING "CUDA compute capabilities (semicolon-separated)")
+if(QTTS_HAS_CUDA)
+  set(CMAKE_CUDA_ARCHITECTURES "${QTTS_CUDA_ARCH}")
+endif()
+
+# ---------------------------------------------------------------- engine
+set(QTTS_ENGINE_C
+    ../engine/src/cJSON.c
+    ../engine/src/qtts_safetensors.c
+    ../engine/src/qtts_config.c
+    ../engine/src/qtts_model.c
+    ../engine/src/qtts_tokenizer.c
+    ../engine/src/qtts_pipeline.c)
+set(QTTS_ENGINE_CUDA
+    ../engine/src/qtts_gpu.cu
+    ../engine/src/qtts_kernels.cu)
+
+add_library(qtts_engine OBJECT ${QTTS_ENGINE_C})
+target_include_directories(qtts_engine PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+if(QTTS_HAS_CUDA)
+  target_sources(qtts_engine PRIVATE ${QTTS_ENGINE_CUDA})
+  find_package(CUDAToolkit REQUIRED)
+  target_link_libraries(qtts_engine PUBLIC CUDA::cudart CUDA::cublas CUDA::cublasLt)
+else()
+  target_sources(qtts_engine PRIVATE ../engine/src/qtts_gpu_stub.c)
+endif()
+
+if(WIN32)
+  target_compile_definitions(qtts_engine PRIVATE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
+
+# ---------------------------------------------------------------- shared library
+add_library(Qwen3TTSNative SHARED src/qtts_native.c)
+target_include_directories(Qwen3TTSNative PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src)
+target_link_libraries(Qwen3TTSNative PRIVATE qtts_engine)
+
+if(WIN32)
+  set_target_properties(Qwen3TTSNative PROPERTIES PREFIX "" OUTPUT_NAME "Qwen3TTSNative")
+  if(NOT MSVC)
+    target_link_options(Qwen3TTSNative PRIVATE -Wl,--exclude-all-symbols)
+  endif()
+else()
+  set_target_properties(Qwen3TTSNative PROPERTIES OUTPUT_NAME "Qwen3TTSNative")
+  find_package(Threads REQUIRED)
+  target_link_libraries(Qwen3TTSNative PRIVATE Threads::Threads)
+endif()
+
+set(QTTS_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../artifacts/native/${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+set_target_properties(Qwen3TTSNative PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
+    ARCHIVE_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}")
+foreach(cfg IN ITEMS DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+  set_target_properties(Qwen3TTSNative PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY_${cfg} "${QTTS_OUTPUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_${cfg} "${QTTS_OUTPUT_DIR}"
+    ARCHIVE_OUTPUT_DIRECTORY_${cfg} "${QTTS_OUTPUT_DIR}")
+endforeach()
