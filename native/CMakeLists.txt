@@ -28,7 +28,10 @@ else()
   set(QTTS_HAS_CUDA 0)
 endif()
 
-set(QTTS_CUDA_ARCH "89" CACHE STRING "CUDA compute capabilities (semicolon-separated)")
+# 默认覆盖 Ampere/Ada/Hopper 的 SASS，并给最新架构留一份 PTX 以便在更新的卡上
+# 由驱动 JIT。只跑本机时可传 -DQTTS_CUDA_ARCH=native 让 CMake 自动探测。
+set(QTTS_CUDA_ARCH "80-real;86-real;89-real;90-virtual"
+    CACHE STRING "CUDA compute capabilities (semicolon-separated, e.g. 89-real;90-virtual)")
 if(QTTS_HAS_CUDA)
   set(CMAKE_CUDA_ARCHITECTURES "${QTTS_CUDA_ARCH}")
 endif()
@@ -40,11 +43,16 @@ set(QTTS_ENGINE_C
     ../engine/src/qtts_config.c
     ../engine/src/qtts_model.c
     ../engine/src/qtts_tokenizer.c
+    ../engine/src/qtts_mel.c
+    ../engine/src/qtts_audio_io.c
+    ../engine/src/qtts_vocoder.c
     ../engine/src/qtts_pipeline.c)
 set(QTTS_ENGINE_CUDA
     ../engine/src/qtts_gpu.cu
     ../engine/src/qtts_kernels.cu
-    ../engine/src/qtts_decode.cu)
+    ../engine/src/qtts_decode.cu
+    ../engine/src/qtts_vocoder_kernels.cu
+    ../engine/src/qtts_speaker.cu)
 
 add_library(qtts_engine OBJECT ${QTTS_ENGINE_C})
 target_include_directories(qtts_engine PUBLIC
@@ -59,8 +67,21 @@ else()
   target_sources(qtts_engine PRIVATE ../engine/src/qtts_gpu_stub.c)
 endif()
 
+# mel / 重采样用了 sqrt/exp/log/cos/floor 等数学函数。
+# glibc 2.34 起 libm 已并入 libc，但旧发行版仍需显式链接，统一加上更省事。
+if(NOT MSVC)
+  target_link_libraries(qtts_engine PUBLIC m)
+endif()
+
 if(WIN32)
   target_compile_definitions(qtts_engine PRIVATE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
+
+# 源码是 UTF-8。MSVC 在中文区域默认按 GBK(936) 解码，会把注释与中文错误串弄坏
+# （C4819），必须显式声明编码。
+if(MSVC)
+  add_compile_options(/utf-8)
+  add_compile_options("$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>")
 endif()
 
 # ---------------------------------------------------------------- shared library

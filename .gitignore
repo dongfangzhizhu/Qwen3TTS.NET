@@ -1,5 +1,6 @@
 # Build outputs
 native/build*/
+build/
 artifacts/native/*/
 *.o
 *.obj
