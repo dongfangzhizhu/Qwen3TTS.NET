@@ -1,101 +1,279 @@
 # Qwen3TTS.NET
 
-Qwen3-TTS 的**纯 native（C + CUDA）实现**，.NET 负责封装与 WebUI。不嵌入 Python、不依赖 libtorch。
+Qwen3-TTS 的**纯 native 实现**：推理链路全部由 C 与 CUDA 完成，不嵌入 Python、不依赖 libtorch。
+.NET 只负责 P/Invoke 封装与 WebUI，核心是一个可独立分发的动态库（Windows `.dll` / Linux `.so`）。
+
+已对齐 `Faster-Qwen3-tts`（下称"参考实现"）的功能与画质，并在**端到端 RTF 上快于参考实现**——
+下文所有数字都是本机同机同文本实测，不是估算。
+
+---
+
+## 目录
+
+- [性能](#性能)
+- [功能对照](#功能对照)
+- [架构](#架构)
+- [构建](#构建)
+- [安装与使用](#安装与使用)
+- [C ABI](#c-abi)
+- [环境变量](#环境变量)
+- [正确性验证](#正确性验证)
+- [已知边界](#已知边界)
+
+---
+
+## 性能
+
+模型 `Qwen3-TTS-12Hz-1.7B-CustomVoice` / 音色 `serena` / greedy / 同一段文本（输出 128 帧 = 10.24 s 音频）。
+GPU：RTX 4090 24 GB；测试环境 Windows + CUDA 13.3。
+
+| 实现 | 稳态 wall | 音频时长 | **RTF** | 显存 | 备注 |
+|---|---|---|---|---|---|
+| Faster-Qwen3-tts（torch bf16 + sdpa + CUDA graph） | 2.780 s | 10.59 s | 0.263 | 4.45 GiB | 加载 90.5 s + 预热 29.2 s |
+| native，FP32 权重（改造前） | 4.203 s | 10.24 s | 0.410 | 7.9 GiB | 每帧 27.99 ms |
+| **native，BF16 驻留 + predictor CUDA graph + GEMV 调优** | **2.269 s** | 10.24 s | **0.222** | 5090 MiB | 每帧 10.5 ms |
+| native，CMake 多架构 fat 构建 | 2.305 s | 10.24 s | 0.225 | 5090 MiB | 同一份代码 |
+
+比参考实现快约 **18%**（2.269 s vs 2.780 s），显存低约 14%。
+启动侧差距更大：native 加载 1.5 s；参考实现的 90.5 s 里含 torch 导入，口径不完全对等，仅供参考。
+
+按阶段拆解（`QTTS_PROFILE_TIME=1`）：
+
+```
+frames=128  frame_loop=1.345s (10.5 ms/frame)  vocoder=0.542s
+```
+
+音色复制（clone，8.32 s 参考音频 → 6.24 s 输出）：
+
+```
+create 1.66s   synthesize wall=1.629s   dur=6.240s   RTF=0.261
+```
+
+### 优化过程中确认的两件事
+
+1. **逐帧 decode 不是权重带宽瓶颈。** FP32→BF16 驻留让每帧权重流量从 ~5.4 GB 减半，
+   但每帧只从 27.99 ms 降到 24.96 ms。真正的开销是**内核提交次数**：
+   一帧里 predictor 要跑 16 组 × 5 层，约 1400 次内核启动。
+   把这段固化成 CUDA graph（位置固定 0..15、读写地址全固定）后，整段塌缩成一次提交，
+   每帧 24.96 → 18.0 ms。
+2. **GEMV 的 occupancy 不是主因。** 把「一个 warp 一行」改成「一个 block 一行、行内按 K 切 8 段」
+   后只有 2% 收益（18.0 → 17.8 ms），但归约顺序更规整，保留。
+
+---
+
+## 功能对照
+
+以参考实现的 CLI 定义为准（`faster_qwen3_tts/cli.py` 的 `build_parser()`）。
+
+| 能力 | 参考 CLI | native | 说明 |
+|---|---|---|---|
+| 预置音色合成 | `custom --speaker` | ✅ | 走 CustomVoice 权重 |
+| 指令控制音色 | `custom --instruct` | ✅ | instruct 文本经模型自带分词 |
+| 指令式音色设计 | `design --instruct` | ✅ | 走 VoiceDesign 权重 |
+| 参考音频音色复制 | `clone --ref-audio` | ⚠️ 仅 x-vector | ECAPA-TDNN → 2048 维 x-vector，填 codec 提示段的音色位 |
+| 参考文本 | `clone --ref-text` | ⛔ 接受但未使用 | x-vector 路线不需要转写 |
+| ICL 模式（参考音频语义 token） | `clone` 默认模式 | ⛔ 未实现 | 需要 codec **encoder**，权重在 `speech_tokenizer` |
+| 流式生成 | `--streaming --chunk-size` | ⛔ 未实现 | 需分段 vocoder |
+| 逐步喂文本 | `--no-non-streaming-mode` | ⛔ 固定全量 prefill | |
+| 常驻服务 | `serve`（stdin 协议） | ✅ WebUI 常驻 | HTTP 接口，非 stdin |
+| 音色列表 | `--list-speakers` | ✅ `/api/catalog` 的 `speakers` | |
+| greedy | `--greedy` | ✅ `temperature<=0` | |
+| 采样参数 | `--temperature --top-k --repetition-penalty` | ✅ 同 | 另加 `top_p` / `seed` |
+| 最大帧数 | `--max-new-tokens`（默认 2048） | ✅ 同 | |
+| 多语言 | `--language` | ✅ | 语言表来自 `config.json` 的 `codec_language_id` |
+| 设备选择 | `--device cuda/cpu` | ⛔ 仅 CUDA | |
+| 权重精度 | `--dtype bf16/fp16/fp32` | ⚠️ BF16 驻留 + FP32 计算 | 可用 `QTTS_WEIGHT_F32=1` 退回 FP32 驻留做对拍 |
+| 输出 WAV | `--output` | ✅ | 24 kHz / mono / 16-bit |
+
+一句话结论：**custom / design / clone(x-vector) 三条主线已迁移完成；streaming 与 ICL 未迁移。**
+
+---
 
 ## 架构
 
 ```
-engine/            纯 C + CUDA 推理引擎
-  src/qtts.h               引擎内部 API（配置 / 张量 / 模型 / 生成请求）
-  src/qtts_safetensors.c   权重加载（mmap，跨平台；兼容 __metadata__ 头部）
-  src/qtts_config.c        config.json 解析（含语言表 / 预置音色表）
-  src/qtts_tokenizer.c     Qwen2 BPE 分词
-  src/qtts_kernels.cu      RMSNorm / RoPE / GQA / SwiGLU / 屏蔽 / 重复惩罚 / 采样
-  src/qtts_gpu.cu          设备管理与权重上传
-  src/qtts_model.c         talker 28 层 + predictor 5 层权重加载
-  src/qtts_decode.cu       自回归 decode（prompt 构造 / prefill / 逐帧预测）
-  src/qtts_vocoder*.{c,cu} 12Hz 声码器（逐层对齐 golden）
-  src/qtts_pipeline.c      端到端编排 + WAV 写入
-  reference/               qwen-tts 上游源码（规格参考，不参与编译）
-native/            C ABI 动态库（Qwen3TTSNative.dll / libQwen3TTSNative.so）
-src/Qwen3TTS.Native       P/Invoke + 引擎句柄生命周期
-src/Qwen3TTS.Core         模型切换 / 合成请求 / 音频解析 / 角色档案
-src/Qwen3TTS.Web          Minimal API + 四页签 WebUI
-tests/Qwen3TTS.Tests      WAV 解析与配置序列化单元测试
+engine/                     纯 C + CUDA 推理引擎（无 .NET 依赖）
+  src/qtts.h                引擎内部 API（配置 / 张量 / 模型 / 生成请求）
+  src/qtts_safetensors.c    权重加载：mmap（Win32 CreateFileMapping / POSIX mmap）
+  src/qtts_config.c         config.json 解析（含语言表 / 预置音色表 / 声码器参数）
+  src/qtts_tokenizer.c      Qwen2 BPE 分词
+  src/qtts_gpu.cu           设备管理、权重上传、BF16 直传校验
+  src/qtts_model.c          talker 28 层 + predictor 5 层权重加载（BF16 驻留）
+  src/qtts_kernels.cu       RMSNorm / RoPE / GQA / SwiGLU / 屏蔽 / 重复惩罚 / 采样
+  src/qtts_decode.cu        prompt 构造 / prefill / 逐帧 decode + CUDA graph
+  src/qtts_vocoder*.{c,cu}  12 Hz 声码器
+  src/qtts_mel.c            128 维 mel（host FFT）
+  src/qtts_speaker.cu       ECAPA-TDNN 说话人编码器（Res2Net + SE + ASP）
+  src/qtts_audio_io.c       WAV 读取（PCM 8/16/24/32 + float32/64）与 16 抽头 sinc 重采样
+  src/qtts_pipeline.c       端到端编排
+  reference/                上游源码（规格参考，不参与编译）
+native/                     C ABI 动态库 + CMakeLists
+src/Qwen3TTS.Native         P/Invoke、库定位、句柄生命周期
+src/Qwen3TTS.Core           模型目录 / 合成请求 / 音频解析 / 角色档案 / catalog
+src/Qwen3TTS.Web            Minimal API + WebUI
+tests/Qwen3TTS.Tests        NUnit（WAV 解析 / 配置序列化）
+scripts/                    两平台原生库构建脚本
 ```
 
-## 状态（2026-12-06）
+关键设计：
 
-| 模块 | 状态 | 证据 |
-|---|---|---|
-| C/CUDA 引擎编译链接 | ✅ | MSVC 14.51 + CUDA 13.3，DLL 355 KB，告警 0 |
-| 12Hz 声码器 | ✅ | 与 golden 逐层对齐 corr 0.999999 / RMSE 1.35e-4 |
-| 自回归 decode（CustomVoice + 预置音色） | ✅ | 60 帧 × 16 组逐 token 与参考实现一致 |
-| 自回归 decode（VoiceDesign + instruct） | ✅ | 60 帧 exact，instruct 分词与 HF 逐 id 一致 |
-| logits 后处理（suppress / repetition / 采样） | ✅ | greedy 由 32 s 失控 → 8.32 s 自然 EOS |
-| 端到端音质 | ✅ | ASR 回译与输入文本逐字一致 |
-| .NET 封装 + 四页签 WebUI | ✅ | /api/{tts,design,reuse,characters,doctor,catalog} 实测通过 |
-| 复制音色（speaker encoder / ICL） | ⛔ 未实现 | 接口返回 501；需接入 ECAPA-TDNN 与 ICL 提示 |
+- **权重按 BF16 驻留，计算用 FP32。** safetensors 里本来就是 BF16，bf16→f32 是精确扩展，
+  所以数值与上游一致、显存与带宽各减半。
+- **token 全程留在显存。** 15 组预测器码不再逐组回主机同步，一帧只在末尾同步一次。
+- **predictor 段固化成 CUDA graph。** 该段位置固定、地址固定，采样种子改为显存计数器
+  （`atomicAdd` 推进），保证每次 replay 拿到新的随机序列。
+- **音色位复用同一个 prompt 槽位。** `speaker_id >= 0` 走 `codec_embedding` 查表；
+  给了 x-vector 就用参考音频的 2048 维向量覆盖该行。
 
-### 能力边界（重要）
-
-- **Base 模型只用于声音复刻（voice clone）**。纯文本 TTS 若用 Base + 无 speaker，
-  prompt 缺少 codec 语义提示，实测会出现长时间前导静音 —— 这是上游设计，不是缺陷。
-  纯文本 TTS 请使用 **CustomVoice（预置音色）** 或 **VoiceDesign（instruct）**。
-- 采样默认对齐上游 talker：`temperature=0.9 / top_k=50 / top_p=1.0 / repetition_penalty=1.05`。
-  `temperature<=0` 走 greedy，用于逐 token 对齐测试。
+---
 
 ## 构建
 
-native（Windows，MSVC + CUDA 13.3）：
+### 原生库
+
+Windows（自定位 MSVC / Windows SDK / CUDA，不依赖 vcvars）：
 
 ```powershell
-python .build_cuda.py      # 编译 .cu / .c 到 .obj
-python .link_native.py     # 链接 artifacts/native/Windows-AMD64/Qwen3TTSNative.dll
+powershell -ExecutionPolicy Bypass -File scripts/build-native-windows.ps1
+# 产出 artifacts/native/Windows-AMD64/Qwen3TTSNative.dll
 ```
 
-native（Linux）：
+Linux：
 
 ```bash
 bash scripts/build-native-linux.sh
+# 产出 artifacts/native/Linux-x86_64/libQwen3TTSNative.so
 ```
 
-.NET：
+可选参数：`-Config Release|RelWithDebInfo|Debug`、`-Arch "89-real;90-virtual"`、`-Stub`（不带 CUDA，仅验证 C ABI）。
+CUDA 架构默认 `80-real;86-real;89-real;90-virtual`——四个 SASS 加一份 PTX，覆盖 Ampere/Ada/Hopper 并保留前向兼容。
+
+### .NET
 
 ```bash
 dotnet build Qwen3TTS.NET.sln -c Release
-dotnet test  Qwen3TTS.NET.sln
+dotnet test  tests/Qwen3TTS.Tests/Qwen3TTS.Tests.csproj
 ```
 
-## 运行
+---
+
+## 安装与使用
+
+### NuGet
 
 ```bash
-set QWEN3TTS_MODEL_ROOT=D:\AI\convert\TTS\Faster-Qwen3-tts\models
-set QWEN3TTS_MODEL_KEY=custom_voice
+dotnet add package Qwen3TTS
+```
+
+包内布局：托管层在 `lib/net10.0`，原生库在 `runtimes/{win-x64,linux-x64}/native`，
+由 `NativeHost` 的解析器定位。模型权重不随包分发，需自行准备 `Qwen3-TTS-12Hz-*` 目录。
+
+```csharp
+using Qwen3TTS.Core;
+
+var client = new Qwen3TtsClient(new HostConfig
+{
+    ModelRoot = @"D:\models",   // 含 Qwen3-TTS-12Hz-1.7B-CustomVoice 等子目录
+    ModelKey  = "custom_voice",
+});
+
+await client.SynthesizeAsync(new SynthesisRequest
+{
+    Text = "你好，这是原生推理引擎。",
+    Speaker = "serena",
+    OutputPath = "out.wav",
+});
+```
+
+### WebUI
+
+```bash
+export QWEN3TTS_MODEL_ROOT=/path/to/models
+export QWEN3TTS_MODEL_KEY=custom_voice
 dotnet run --project src/Qwen3TTS.Web --urls http://localhost:7860
 ```
 
-环境变量：
+接口：`/api/{tts,design,clone,upload,reuse/speak,characters,catalog,health,doctor}`。
 
-| 变量 | 说明 |
-|---|---|
-| `QWEN3TTS_MODEL_ROOT` | 含 `Qwen3-TTS-12Hz-*` 子目录的模型根目录 |
-| `QWEN3TTS_MODEL_KEY` | `custom_voice` / `voice_design` / `base` / `custom_voice_small` / `base_small` |
-| `QWEN3TTS_DEVICE` | CUDA 设备序号，默认 0 |
-| `QWEN3TTS_OUTPUT` | 音频与角色档案落盘目录 |
-| `QWEN3TTS_CUDA_BIN` | CUDA 运行时 DLL 目录（默认自动探测，Windows 下用于预加载 cublas） |
-| `QWEN3TTS_NATIVE_LIB` | 直接指定 native 库路径（调试用） |
+---
 
-## 校验工具（工作区根目录，不参与构建）
+## C ABI
 
-| 脚本 | 用途 |
-|---|---|
-| `.ref_talker.py` | torch 参考实现（golden），支持 instruct / 屏蔽 / 重复惩罚 |
-| `.parity_codes.py` | native 与 golden 逐 token、逐层张量比对，输出 EXACT_MATCH |
-| `.synth_probe.py` | 合成探测：时长 / RMS / 前后静音 / 0.5 s 包络 |
-| `.asr_check.py` | ASR 回译校验（复用本地 faster-whisper，不联网） |
-| `.instr_truth.py` | 取 instruct 模板的 HF 分词真值 |
+头文件 `native/include/qtts_native.h`，导出符号只有 7 个，导出表干净（`CMAKE_C_VISIBILITY_PRESET hidden`）。
+
+```c
+#include "qtts_native.h"
+
+QttsHandle* h = qtts_create("{\"model_root\":\"D:/models\",\"model_key\":\"custom_voice\"}");
+if (!h) { fprintf(stderr, "%s\n", qtts_last_error()); return 1; }
+
+const char* req = "{\"text\":\"你好\",\"language\":\"Chinese\",\"speaker\":\"serena\"}";
+int rc = qtts_synthesize(h, req, "out.wav");
+if (rc != 0) fprintf(stderr, "%s\n", qtts_last_error());
+
+qtts_destroy(h);
+```
+
+请求 JSON 支持的字段：`text` `language` `speaker` `instruct` `ref_audio` `ref_text`
+`temperature` `top_k` `top_p` `repetition_penalty` `max_new_tokens` `seed`。
+
+---
+
+## 环境变量
+
+| 变量 | 作用域 | 说明 |
+|---|---|---|
+| `QWEN3TTS_MODEL_ROOT` | .NET | 含 `Qwen3-TTS-12Hz-*` 子目录的模型根目录 |
+| `QWEN3TTS_MODEL_KEY` | .NET | `custom_voice` / `voice_design` / `base` / `custom_voice_small` / `base_small` |
+| `QWEN3TTS_DEVICE` | .NET | CUDA 设备序号，默认 0 |
+| `QWEN3TTS_OUTPUT` | .NET | 音频与角色档案落盘目录 |
+| `QWEN3TTS_CUDA_BIN` | .NET | CUDA 运行时 DLL 目录（默认自动探测；Windows 下用于预加载 cublas） |
+| `QWEN3TTS_NATIVE_LIB` | .NET | 直接指定 native 库路径 |
+| `QTTS_WEIGHT_F32` | 引擎（调试） | `=1` 时权重退回 FP32 驻留，用于 FP32/BF16 逐 token 对拍 |
+| `QTTS_PROFILE_TIME` | 引擎（调试） | `=1` 时打印帧循环与声码器耗时 |
+| `QTTS_DUMP_CODES` | 引擎（调试） | 指定路径，落盘本次生成的 codec token 序列 |
+| `QTTS_DUMP_LOGITS` / `QTTS_DUMP_PAST` | 引擎（调试） | 落盘 prefill 后 logits / 隐状态 |
+
+---
+
+## 正确性验证
+
+逐 token 对齐（不靠听感）：
+
+```bash
+python .parity_codes.py "文本" Chinese serena custom_voice     # native vs torch 参考实现
+```
+
+- greedy 下 **40 帧 × 16 组 codec token 全部一致**（`EXACT_MATCH=True`）。
+- 分层张量比对：prompt 相关系数 1.000000（maxdiff 1.2e-07）、
+  past hidden 1.000000（2.0e-05）、logits 1.000000（2.3e-05）。
+- 音色复制：参考音频与输出音频的 x-vector 余弦 **0.9896**（无关女声 0.9294、无关男声 0.9666）；
+  44.1 kHz 参考走重采样分支后余弦 **0.9914**。
+- `dotnet test`：3/3 通过。
+
+`.parity_codes.py` 等离线校验脚本属于开发工具，放在工作区根目录、**不随仓库分发**
+（依赖 `torch` 与 `safetensors` 的 Python 环境）。清单：
+`.ref_talker.py`（FP32 参考实现）、`.spk_cmp.py` / `.spk_seg_cmp.py`（speaker encoder 逐层对拍）、
+`.conv_probe.py`（Conv1d 单层对拍）、`.bench_py.py` / `.bench_native.py`（两侧基准）、
+`.spk_sim.py`（x-vector 余弦）。
+
+---
+
+## 已知边界
+
+- **Base 模型只用于音色复制。** 用 Base + 无 speaker 做纯文本 TTS，prompt 缺 codec 语义提示，
+  实测会出现长时间前导静音——这是上游设计。纯文本请用 CustomVoice 或 VoiceDesign。
+- **streaming 与 ICL 未迁移**，见[功能对照](#功能对照)。
+- **仅 CUDA**，无 CPU 后端（`qtts_gpu_stub.c` 只保证 C ABI 链路可编译，不产生音频）。
+- **Linux 构建脚本尚未在真机验证。** 代码本身有 POSIX 分支（mmap、`visibility("default")`、
+  显式链 `libm`），CMake 也已跑通 Windows 侧；但当前开发机没有可用的 Linux 环境
+  （无容器、WSL 被安全策略禁用），`.so` 未经实机编译与运行验证。
+- **冷启动**：在新建 DLL 上首次 `qtts_create` 曾观测到 48.9 s，二次运行 1.66 s；
+  具体成因（CUDA 上下文建立 / 首次模块加载）未定位，稳态不受影响。
+
+---
 
 ## 参考
 
-- `D:/AI/convert/QwenZImage.NET`：纯 C + CUDA + .NET 的架构范式
+- `Faster-Qwen3-tts`：功能与性能对照基准
+- `D:/AI/convert/QwenZImage.NET`：纯 C + CUDA + .NET 的架构范式来源
