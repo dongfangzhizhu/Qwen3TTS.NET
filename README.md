@@ -268,8 +268,9 @@ python .parity_codes.py "文本" Chinese serena custom_voice     # native vs tor
 - **Linux 构建脚本尚未在真机验证。** 代码本身有 POSIX 分支（mmap、`visibility("default")`、
   显式链 `libm`），CMake 也已跑通 Windows 侧；但当前开发机没有可用的 Linux 环境
   （无容器、WSL 被安全策略禁用），`.so` 未经实机编译与运行验证。
-- **冷启动**：在新建 DLL 上首次 `qtts_create` 曾观测到 48.9 s，二次运行 1.66 s；
-  具体成因（CUDA 上下文建立 / 首次模块加载）未定位，稳态不受影响。
+- **首次调用慢，稳态快。** 换新 DLL 后第一个进程里 `qtts_create` 观测到 48.9 s / 57.3 s，
+  同一进程内再调 1.66 s、跨进程再启也回到 1.5~1.7 s。判断是 3.4 GB 权重的冷读盘
+  叠加首次 CUDA 上下文建立，未进一步量化冷热两部分各自的占比；稳态性能不受影响。
 
 ---
 
