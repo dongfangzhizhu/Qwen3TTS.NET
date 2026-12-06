@@ -18,6 +18,39 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef _WIN32
+#include <direct.h>
+#define QTTS_MKDIR(p) _mkdir(p)
+#else
+#include <sys/stat.h>
+#include <sys/types.h>
+#define QTTS_MKDIR(p) mkdir((p), 0777)
+#endif
+
+/* 输出目录不存在时 fopen 直接 EIO。C ABI 的调用方（含 shell 脚本、其他语言）
+ * 通常不会预建目录，所以这里逐级创建父目录；已存在则忽略返回值。 */
+static void ensure_parent_dir(const char* path)
+{
+    char buf[1024];
+    size_t n = strlen(path);
+    if (n == 0 || n >= sizeof(buf)) return;
+    memcpy(buf, path, n + 1);
+
+    size_t cut = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (buf[i] == '/' || buf[i] == '\\') cut = i;
+    }
+    if (cut == 0) return;            /* 相对文件名，交给当前目录 */
+
+    for (size_t i = 1; i <= cut; ++i) {
+        char c = buf[i];
+        if (c != '/' && c != '\\' && c != '\0') continue;
+        buf[i] = '\0';
+        QTTS_MKDIR(buf);
+        buf[i] = c;
+    }
+}
+
 /* ---------------------------------------------------------- chat template */
 /* 模板边界 token id 取自 config.json（im_start_token_id / im_end_token_id /
  * assistant_token_id），均已与 HF Qwen2Tokenizer 实测核对。 */
@@ -361,6 +394,7 @@ static void write_u16_le(FILE* f, uint16_t v)
 qtts_status_t qtts_write_wav(const char* path, const qtts_audio_t* audio)
 {
     if (!path || !audio || !audio->samples || audio->count == 0) return QTTS_E_INVALID_ARG;
+    ensure_parent_dir(path);
     FILE* f = fopen(path, "wb");
     if (!f) return QTTS_E_IO;
 

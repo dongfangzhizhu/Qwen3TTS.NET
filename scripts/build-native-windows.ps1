@@ -61,7 +61,7 @@ function Find-Cuda {
 }
 
 $cmakeExe = (Get-Command cmake -ErrorAction SilentlyContinue).Source
-if (-not $cmakeExe) { throw '找不到 cmake（需要 CMake >= 3.20 在 PATH 上）' }
+if (-not $cmakeExe) { throw 'find cmake failed (need CMake >= 3.20 in PATH)' }
 
 $msvcBin = Find-MsvcTools
 # cl.exe 在 <VC root>\bin\Hostx64\x64 下，VC root 是 ...\VC\Tools\MSVC\<ver>
@@ -70,7 +70,7 @@ $sdkInc = 'C:\Program Files (x86)\Windows Kits\10\Include'
 $sdkLib = 'C:\Program Files (x86)\Windows Kits\10\Lib'
 $sdkVer = Find-SdkVersion
 $cuda = if ($Stub) { $null } else { Find-Cuda }
-if (-not $Stub -and -not $cuda) { throw '找不到 CUDA Toolkit（可用 -Stub 跳过）' }
+if (-not $Stub -and -not $cuda) { throw 'find CUDA Toolkit failed (use -Stub to skip)' }
 
 $env:INCLUDE = @(
     (Join-Path $msvcRoot 'include'),
@@ -86,14 +86,48 @@ $env:LIB = @(
 # 只把工具链目录插到最前面，保留原有 PATH（cmake / nvcc 等还要用）
 # rc.exe / mt.exe 在 SDK 的 bin 下，链接阶段生成清单要用到，缺了 CMake 会报
 # 「rc failed ... no such file or directory」。
+# CUDA 的运行时/工具链分布在 bin 与 bin\x64 两处（13.x 起 DLL 在 bin\x64），都插上。
 $sdkBin = Join-Path 'C:\Program Files (x86)\Windows Kits\10\bin' "$sdkVer\x64"
 $toolDirs = @($msvcBin, $sdkBin)
-if ($cuda) { $toolDirs += (Join-Path $cuda 'bin') }
+if ($cuda) {
+    $toolDirs += (Join-Path $cuda 'bin')
+    $toolDirs += (Join-Path $cuda 'bin\x64')
+}
 $env:PATH = ($toolDirs -join ';') + ';' + $env:PATH
 
 Write-Host "==> MSVC   $msvcBin"
 Write-Host "==> SDK    $sdkVer"
 if ($cuda) { Write-Host "==> CUDA   $cuda" }
+
+# ------------------------------------------------------------------ 诊断
+# 失败时必须能从 GitHub 的公开 annotation 里读到原因，否则只能看到
+# "exit code 1"，排查成本极高。所有关键信息都进 ::error::。
+function Emit-Error([string]$msg) {
+    $flat = ($msg -replace '\r?\n', ' ').Trim()
+    if ($flat.Length -gt 400) { $flat = $flat.Substring(0, 400) }
+    Write-Host "::error title=native-build::$flat"
+}
+
+function Get-Tail([string]$path, [int]$n = 12) {
+    if (-not (Test-Path $path)) { return @() }
+    return @(Get-Content -Path $path -Tail $n)
+}
+
+Write-Host '==> toolchain probe'
+try {
+    $clVer = (& "$msvcBin\cl.exe" 2>&1 | Select-Object -First 1)
+    Write-Host "    cl : $clVer"
+} catch { Write-Host "    cl : (probe failed) $($_.Exception.Message)" }
+try {
+    $cmVer = (& $cmakeExe --version 2>&1 | Select-Object -First 1)
+    Write-Host "    cmake : $cmVer"
+} catch { Write-Host "    cmake : (probe failed)" }
+if ($cuda) {
+    try {
+        $nv = (& "$cuda\bin\nvcc.exe" --version 2>&1 | Select-String 'release' | Select-Object -First 1)
+        Write-Host "    nvcc : $nv"
+    } catch { Write-Host "    nvcc : (probe failed) $($_.Exception.Message)" }
+}
 
 if ($Clean -and (Test-Path $build)) { Remove-Item -Recurse -Force $build }
 
@@ -111,15 +145,45 @@ if (-not $Stub) {
     $cmakeArgs += "-DCMAKE_CUDA_COMPILER=$cuda\bin\nvcc.exe"
 }
 
+$logDir = Join-Path $root 'build/logs'
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+
 Write-Host "==> configure ($Config, CUDA=$withCuda)"
-& $cmakeExe @cmakeArgs
-if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
+$cfgLog = Join-Path $logDir 'configure.log'
+# 注意：native 命令的 stderr 在 $ErrorActionPreference='Stop' 下被包成
+# NativeCommandError，配合 2>&1 会直接终止脚本（cmake 的告警都走 stderr）。
+# 所以这里临时降级为 Continue，只在事后看 $LASTEXITCODE。
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+& $cmakeExe @cmakeArgs 2>&1 | Tee-Object -FilePath $cfgLog
+$cfgRc = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+if ($cfgRc -ne 0) {
+    foreach ($line in (Get-Tail $cfgLog 12)) { Emit-Error "configure: $line" }
+    Emit-Error "cmake configure failed (exit $cfgRc)"
+    exit 1
+}
 
 Write-Host '==> build'
-& $cmakeExe --build $build --parallel
-if ($LASTEXITCODE -ne 0) { throw "cmake build failed ($LASTEXITCODE)" }
+$bldLog = Join-Path $logDir 'build.log'
+$ErrorActionPreference = 'Continue'
+& $cmakeExe --build $build --parallel 2>&1 | Tee-Object -FilePath $bldLog
+$bldRc = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+if ($bldRc -ne 0) {
+    $errs = @(Select-String -Path $bldLog -Pattern 'error|Error|错误' |
+              Select-Object -Last 8 | ForEach-Object { $_.Line })
+    if ($errs.Count -eq 0) { $errs = Get-Tail $bldLog 12 }
+    foreach ($line in $errs) { Emit-Error "build: $line" }
+    Emit-Error "cmake build failed (exit $bldRc)"
+    exit 1
+}
 
 $dll = Join-Path $root 'artifacts/native/Windows-AMD64/Qwen3TTSNative.dll'
-if (-not (Test-Path $dll)) { throw "未找到产物: $dll" }
+if (-not (Test-Path $dll)) {
+    Emit-Error "artifact not found: $dll"
+    exit 1
+}
 $item = Get-Item $dll
 Write-Host ("==> OK {0} ({1:N0} bytes)" -f $item.FullName, $item.Length)
+

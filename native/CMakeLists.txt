@@ -54,7 +54,23 @@ set(QTTS_ENGINE_CUDA
     ../engine/src/qtts_vocoder_kernels.cu
     ../engine/src/qtts_speaker.cu)
 
+# 源码是 UTF-8，而 MSVC 在中文区域默认按 GBK(936) 解码源文件：轻则刷 C4819，
+# 重则静默改写中文字符串。注意 add_compile_options 只作用于「之后创建」的目标，
+# 所以必须用 target_compile_options 逐个目标加，不能靠目录属性。
+if(MSVC)
+  # 注意不能把 /utf-8 直接传给 nvcc（它不认这个选项，会 U1077 失败）。
+  # 必须按编译语言分流：C 直传，CUDA 透过 -Xcompiler 交给宿主编译器。
+  set(QTTS_UTF8_OPTS
+      "$<$<COMPILE_LANGUAGE:C>:/utf-8>"
+      "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>")
+else()
+  set(QTTS_UTF8_OPTS "")
+endif()
+
 add_library(qtts_engine OBJECT ${QTTS_ENGINE_C})
+if(MSVC)
+  target_compile_options(qtts_engine PRIVATE ${QTTS_UTF8_OPTS})
+endif()
 target_include_directories(qtts_engine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -77,15 +93,13 @@ if(WIN32)
   target_compile_definitions(qtts_engine PRIVATE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
 
-# 源码是 UTF-8。MSVC 在中文区域默认按 GBK(936) 解码，会把注释与中文错误串弄坏
-# （C4819），必须显式声明编码。
-if(MSVC)
-  add_compile_options(/utf-8)
-  add_compile_options("$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>")
-endif()
+# 源码编码统一由上面的 QTTS_UTF8_OPTS 处理，这里不再改目录级编译选项。
 
 # ---------------------------------------------------------------- shared library
 add_library(Qwen3TTSNative SHARED src/qtts_native.c)
+if(MSVC)
+  target_compile_options(Qwen3TTSNative PRIVATE ${QTTS_UTF8_OPTS})
+endif()
 target_include_directories(Qwen3TTSNative PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src)
@@ -118,6 +132,9 @@ endforeach()
 # 不经过 .NET，直接验证动态库本身：create/doctor/synthesize/错误路径。
 if(QTTS_BUILD_TESTS)
   add_executable(qtts_smoke tests/qtts_smoke.c)
+  if(MSVC)
+    target_compile_options(qtts_smoke PRIVATE ${QTTS_UTF8_OPTS})
+  endif()
   target_include_directories(qtts_smoke PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(qtts_smoke PRIVATE Qwen3TTSNative)

@@ -102,6 +102,20 @@ static int synth(QttsHandle* h, const char* req, const char* out, const char* ta
     return 1;
 }
 
+/* JSON 字符串里反斜杠是转义符。Windows 路径（D:\AI\...）直接拼进去会变成
+ * 非法转义 \A \c，qtts_create 只会回一句 "invalid config JSON"。这里转义。
+ * 同一个坑也适用于 ref_audio。 */
+static void json_escape(const char* in, char* out, size_t cap)
+{
+    size_t o = 0;
+    for (size_t i = 0; in[i] != '\0' && o + 2 < cap; ++i) {
+        char c = in[i];
+        if (c == '\\' || c == '"') { out[o++] = '\\'; }
+        out[o++] = c;
+    }
+    out[o] = '\0';
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 3) {
@@ -112,6 +126,11 @@ int main(int argc, char** argv)
     const char* out_dir = argv[2];
     const char* ref_wav = argc > 3 ? argv[3] : NULL;
 
+    char model_root_esc[1024];
+    char ref_esc[1024];
+    json_escape(model_root, model_root_esc, sizeof(model_root_esc));
+    json_escape(ref_wav ? ref_wav : "", ref_esc, sizeof(ref_esc));
+
     printf("=== qtts_smoke ===\n");
     const char* ver = qtts_version();
     printf("version: %s\n", ver ? ver : "(null)");
@@ -121,7 +140,7 @@ int main(int argc, char** argv)
     /* ---- 错误路径：空 text ---- */
     {
         char cfg[1024];
-        snprintf(cfg, sizeof(cfg), "{\"model_root\":\"%s\",\"model_key\":\"custom_voice\"}", model_root);
+        snprintf(cfg, sizeof(cfg), "{\"model_root\":\"%s\",\"model_key\":\"custom_voice\"}", model_root_esc);
         double t0 = now_s();
         QttsHandle* h = qtts_create(cfg);
         printf("create: %.2fs\n", now_s() - t0);
@@ -172,7 +191,7 @@ int main(int argc, char** argv)
     /* ---- voice_design ---- */
     {
         char cfg[1024];
-        snprintf(cfg, sizeof(cfg), "{\"model_root\":\"%s\",\"model_key\":\"voice_design\"}", model_root);
+        snprintf(cfg, sizeof(cfg), "{\"model_root\":\"%s\",\"model_key\":\"voice_design\"}", model_root_esc);
         QttsHandle* h = qtts_create(cfg);
         if (!h) {
             const char* e = qtts_last_error();
@@ -194,7 +213,7 @@ int main(int argc, char** argv)
     /* ---- clone（需要参考音频） ---- */
     if (ref_wav) {
         char cfg[1024];
-        snprintf(cfg, sizeof(cfg), "{\"model_root\":\"%s\",\"model_key\":\"base\"}", model_root);
+        snprintf(cfg, sizeof(cfg), "{\"model_root\":\"%s\",\"model_key\":\"base\"}", model_root_esc);
         QttsHandle* h = qtts_create(cfg);
         if (!h) {
             const char* e = qtts_last_error();
@@ -206,7 +225,7 @@ int main(int argc, char** argv)
             snprintf(req, sizeof(req),
                      "{\"text\":\"这是音色复制的冒烟测试。\",\"language\":\"Chinese\","
                      "\"ref_audio\":\"%s\",\"temperature\":0.0,\"max_new_tokens\":600}",
-                     ref_wav);
+                     ref_esc);
             snprintf(path, sizeof(path), "%s/smoke_clone.wav", out_dir);
             synth(h, req, path, "clone");
             qtts_destroy(h);
