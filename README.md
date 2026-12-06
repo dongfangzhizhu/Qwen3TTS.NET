@@ -186,13 +186,47 @@ var client = new Qwen3TtsClient(new HostConfig
     ModelKey  = "custom_voice",
 });
 
-await client.SynthesizeAsync(new SynthesisRequest
+AudioInfo info = await client.SynthesizeAsync(new SynthesisRequest
 {
     Text = "你好，这是原生推理引擎。",
     Speaker = "serena",
-    OutputPath = "out.wav",
 });
+
+// 落盘路径由引擎按 OutputRoot/audio/<时间戳>_<guid>.wav 生成，从返回值取
+Console.WriteLine($"{info.Path}  {info.DurationS:F2}s  sr={info.SampleRate}  peak={info.Peak:F3}");
 ```
+
+`SynthesisRequest` 的字段：`Text` `Language` `Speaker` `Instruct` `RefAudio` `RefText`
+`Temperature`(0.9) `TopK`(50) `TopP`(1.0) `RepetitionPenalty`(1.05) `MaxNewTokens`(1024) `Seed`(2026)。
+`Temperature = 0` 表示 greedy。输出文件路径**不可指定**，以 `AudioInfo.Path` 为准。
+
+### 消费包自检（samples/Qwen3TTS.SmokeTest）
+
+`samples/Qwen3TTS.SmokeTest` 是一个**只引 NuGet 包、不引任何 ProjectReference** 的独立控制台程序，
+用来证明发布出去的包（托管层 + 双平台原生库）自洽可用：
+
+```bash
+dotnet build samples/Qwen3TTS.SmokeTest -c Release
+dotnet run --project samples/Qwen3TTS.SmokeTest -c Release -- \
+    --models /path/to/models \
+    --out    /tmp/qtts-smoke \
+    --ref    /path/to/ref.wav        # 可选；不给则跳过 clone 用例
+```
+
+流程：`doctor` + `catalog` 诊断 → 四个合成用例（custom_voice / custom+instruct / voice_design / clone）
+→ 逐个校验 `SampleRate == 24000`、`DurationS > 0.3`、`SizeBytes >= 1000`、`Peak ∈ (0,1]`、文件存在
+→ 打印 wall / 时长 / RTF 汇总表。**全部通过才返回 0。**
+
+未发布的本地版本可直接用本地包源验证（不必等 nuget.org 生效）：
+
+```bash
+dotnet pack src/Qwen3TTS.Core -c Release -o nupkg
+dotnet build samples/Qwen3TTS.SmokeTest -c Release -p:RestoreSources=<repo>/nupkg
+```
+
+> 注意：`Verify package contents` 这一步会拒绝任何写进 nuspec 的包级依赖。
+> `Qwen3TTS.Native` 是 `IsPackable=false`，`ProjectReference` 必须带 `PrivateAssets="all"`，
+> 否则消费者 restore 会 NU1101 失败。
 
 ### WebUI
 

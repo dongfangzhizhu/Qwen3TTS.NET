@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    独立的控制台消费示例。
+    只引 NuGet 包，不引任何 ProjectReference —— 用来证明发布的包里
+    托管层 + 双平台原生库是自洽可用的。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Qwen3TTS.SmokeTest</RootNamespace>
+    <AssemblyName>qtts-smoketest</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Qwen3TTS" Version="0.1.1" />
+  </ItemGroup>
+</Project>

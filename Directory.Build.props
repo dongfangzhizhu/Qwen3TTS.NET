@@ -7,7 +7,7 @@
     （native 侧字符串在 native/src/qtts_native.c 里，改动时一起改）。
   -->
   <PropertyGroup>
-    <Version Condition="'$(Version)' == ''">0.1.0</Version>
+    <Version Condition="'$(Version)' == ''">0.1.1</Version>
     <Authors>dongfangzhizhu</Authors>
     <Company>Qwen3TTS.NET</Company>
     <Product>Qwen3TTS.NET</Product>

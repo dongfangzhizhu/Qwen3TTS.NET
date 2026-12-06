@@ -11,7 +11,13 @@
     <IsPackable>true</IsPackable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Qwen3TTS.Native/Qwen3TTS.Native.csproj" />
+    <!--
+      PrivateAssets="all" 是必须的：否则 pack 会给 nuspec 写入一条
+      <dependency id="Qwen3TTS.Native" .../>。而 Qwen3TTS.Native 是 IsPackable=false，
+      nuget.org 上并不存在该包 —— 消费者 restore 会直接 NU1101 失败。
+      程序集本身已由下面的 IncludeProjectReferenceAssemblies 塞进 lib/net10.0/。
+    -->
+    <ProjectReference Include="../Qwen3TTS.Native/Qwen3TTS.Native.csproj" PrivateAssets="all" />
   </ItemGroup>
 
   <!--
