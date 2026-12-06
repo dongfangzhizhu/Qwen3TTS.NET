@@ -23,6 +23,8 @@ qtts_status_t qtts_decode_prefill(qtts_decode_ctx_t* ctx,
 
 /* One autoregressive step: predictor emits 16 codebook ids, talker consumes
  * them and emits the next token. */
+qtts_status_t qtts_decode_codes(qtts_decode_ctx_t* ctx, int* out_codes,
+                                int n_groups, int* out_token);
 qtts_status_t qtts_decode_step(qtts_decode_ctx_t* ctx, int* out_token);
 
 #ifdef __cplusplus

@@ -79,16 +79,28 @@ static int map_get(const hash_map* m, const char* key, int fallback)
 
 /* Qwen byte encoder: maps byte 0..255 to a printable Unicode codepoint, then
  * to UTF-8. The GPT-2 style mapping is reproduced here without ICU. */
+/* GPT-2 bytes_to_unicode: keep 33..126, 161..172, 174..255 literal;
+ * remap the remaining bytes to 256, 257, ... in ascending byte order. */
+static int byte_to_codepoint(int b)
+{
+    static int map[256];
+    static int initialized = 0;
+    if (!initialized) {
+        int n = 0;
+        for (int i = 0; i < 256; ++i) {
+            int keep = (i >= 33 && i <= 126) ||
+                       (i >= 161 && i <= 172) ||
+                       (i >= 174 && i <= 255);
+            map[i] = keep ? i : 256 + n++;
+        }
+        initialized = 1;
+    }
+    return map[b];
+}
+
 static void byte_to_utf8(int b, char* out, size_t cap)
 {
-    int cp = b;
-    if (b < 33 || b > 126) {
-        if (b == 33 || b == 39 || b == 100 || b == 110 || b == 114 || b == 115) {
-            cp = b; /* '!', ''', 'd', 'n', 'r', 's' stay literal */
-        } else {
-            cp = 256 + b;
-        }
-    }
+    int cp = byte_to_codepoint(b);
     if (cp < 0x80) {
         snprintf(out, cap, "%c", cp);
     } else if (cp < 0x800) {

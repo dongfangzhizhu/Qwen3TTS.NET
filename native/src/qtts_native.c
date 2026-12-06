@@ -1,6 +1,7 @@
 /* Qwen3TTS native C ABI -- thin wrapper over engine/. */
 #include "qtts_native.h"
 #include "qtts.h"
+#include "qtts_vocoder.h"
 
 #include "../src/cJSON.h"
 
@@ -33,6 +34,7 @@ static const char* dup_string(const char* s)
 struct QttsHandle {
     qtts_gpu_t* gpu;
     qtts_model_t* model;
+    qtts_vocoder_t* voc;
     char model_dir[1024];
     char model_key[64];
 };
@@ -104,12 +106,24 @@ QttsHandle* qtts_create(const char* config_json)
         free(handle);
         return NULL;
     }
+
+    st = qtts_vocoder_load(&handle->voc, handle->gpu, model_dir);
+    if (st != QTTS_OK) {
+        const char* ve = qtts_vocoder_last_error();
+        snprintf(g_last_error, sizeof(g_last_error), "vocoder load failed: %s (%s)",
+                 ve ? ve : qtts_status_name(st), model_dir);
+        qtts_model_free(handle->model);
+        qtts_gpu_free(handle->gpu);
+        free(handle);
+        return NULL;
+    }
     return handle;
 }
 
 void qtts_destroy(QttsHandle* handle)
 {
     if (!handle) return;
+    qtts_vocoder_free(handle->voc);
     qtts_model_free(handle->model);
     qtts_gpu_free(handle->gpu);
     free(handle);
@@ -180,12 +194,15 @@ int qtts_synthesize(QttsHandle* handle, const char* request_json, const char* ou
     qtts_audio_t audio = {0};
     qtts_status_t st;
     if (!strcmp(handle->model_key, "voice_design")) {
-        st = qtts_generate_voice_design(handle->model, &req, &audio);
+        st = qtts_generate_voice_design(handle->model, handle->voc,
+                                        handle->gpu, &req, &audio);
     } else if (!strcmp(handle->model_key, "custom_voice") ||
                !strcmp(handle->model_key, "custom_voice_small")) {
-        st = qtts_generate_custom_voice(handle->model, &req, &audio);
+        st = qtts_generate_custom_voice(handle->model, handle->voc,
+                                        handle->gpu, &req, &audio);
     } else {
-        st = qtts_generate_clone(handle->model, &req, &audio);
+        st = qtts_generate_clone(handle->model, handle->voc,
+                                 handle->gpu, &req, &audio);
     }
     cJSON_Delete(root);
     if (st != QTTS_OK) {

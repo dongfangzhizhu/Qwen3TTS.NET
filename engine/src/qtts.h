@@ -166,13 +166,18 @@ typedef struct {
     int sample_rate;
 } qtts_audio_t;
 
+typedef struct qtts_vocoder_s qtts_vocoder_t;
+
 qtts_status_t qtts_generate_clone(qtts_model_t* model,
+                                  qtts_vocoder_t* voc, qtts_gpu_t* gpu,
                                   const qtts_generate_request_t* req,
                                   qtts_audio_t* out);
 qtts_status_t qtts_generate_custom_voice(qtts_model_t* model,
+                                         qtts_vocoder_t* voc, qtts_gpu_t* gpu,
                                          const qtts_generate_request_t* req,
                                          qtts_audio_t* out);
 qtts_status_t qtts_generate_voice_design(qtts_model_t* model,
+                                         qtts_vocoder_t* voc, qtts_gpu_t* gpu,
                                          const qtts_generate_request_t* req,
                                          qtts_audio_t* out);
 void qtts_audio_free(qtts_audio_t* audio);

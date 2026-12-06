@@ -291,7 +291,6 @@ qtts_status_t qtts_decode_prefill(qtts_decode_ctx_t* ctx,
     const qtts_talker_cfg_t* cfg = &mcfg->talker;
     int H = cfg->hidden_size;
     qtts_status_t st = QTTS_OK;
-
     /* Process every prompt token sequentially; each fills one KV position. */
     for (int pos = 0; pos < n_tokens && pos < ctx->talker_kv.capacity; ++pos) {
         st = qtts_gpu_copy_embedding_row((const float*)text_embedding->dptr,

@@ -12,6 +12,8 @@
  * Text BPE uses the vendored tokenizer tables (vocab.json + merges.txt).
  */
 #include "qtts.h"
+#include "qtts_decode.h"
+#include "qtts_vocoder.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,47 +53,89 @@ static int build_prompt_tokens(const char* text, int* out, int cap)
 }
 
 /* ------------------------------------------------------------ generation */
-static qtts_status_t generate_base(qtts_model_t* model,
+static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
+                                   qtts_gpu_t* gpu,
                                    const qtts_generate_request_t* req,
                                    qtts_audio_t* out)
 {
-    (void)model;
-    (void)req;
-    (void)out;
-    /* Filled in by qtts_decode.cu / qtts_vocoder.c in the next stage. */
-    return QTTS_E_UNSUPPORTED;
+    if (!model || !voc || !gpu || !req || !req->text || !out) return QTTS_E_INVALID_ARG;
+    memset(out, 0, sizeof(*out));
+
+    int prompt[512];
+    int n = build_prompt_tokens(req->text, prompt, 512);
+    if (n <= 0) return QTTS_E_INVALID_ARG;
+
+    qtts_decode_ctx_t* ctx = NULL;
+    qtts_status_t st = qtts_decode_ctx_create(&ctx, model, gpu);
+    if (st != QTTS_OK) return st;
+
+    int first = 0;
+    st = qtts_decode_prefill(ctx, prompt, n, qtts_model_text_embedding(model), &first);
+    if (st != QTTS_OK) { qtts_decode_ctx_destroy(ctx); return st; }
+
+    const qtts_model_cfg_t* cfg = qtts_model_config(model);
+    int max_frames = req->max_new_tokens > 0 ? req->max_new_tokens : 200;
+    if (max_frames > 4096) max_frames = 4096;
+    int* codes = (int*)malloc((size_t)max_frames * cfg->talker.num_code_groups * sizeof(int));
+    if (!codes) { qtts_decode_ctx_destroy(ctx); return QTTS_E_OOM; }
+
+    int frames = 0;
+    int token = first;
+    for (int f = 0; f < max_frames; ++f) {
+        int step[QTTS_MAX_CODE_GROUPS] = {0};
+        st = qtts_decode_codes(ctx, step, cfg->talker.num_code_groups, &token);
+        if (st != QTTS_OK) break;
+        memcpy(codes + (size_t)f * cfg->talker.num_code_groups, step,
+               (size_t)cfg->talker.num_code_groups * sizeof(int));
+        ++frames;
+        if (step[0] == cfg->codec_eos_token_id) break;
+    }
+    qtts_decode_ctx_destroy(ctx);
+    if (st != QTTS_OK) { free(codes); return st; }
+    if (frames <= 0) { free(codes); return QTTS_E_MODEL; }
+
+    float* samples = NULL;
+    size_t ns = 0;
+    st = qtts_vocoder_decode(voc, codes, frames, &samples, &ns);
+    free(codes);
+    if (st != QTTS_OK) return st;
+    out->samples = samples;
+    out->count = ns;
+    out->sample_rate = 24000;
+    return QTTS_OK;
 }
 
-qtts_status_t qtts_generate_clone(qtts_model_t* model,
+qtts_status_t qtts_generate_clone(qtts_model_t* model, qtts_vocoder_t* voc,
+                                  qtts_gpu_t* gpu,
                                   const qtts_generate_request_t* req,
                                   qtts_audio_t* out)
 {
-    if (!model || !req || !out) return QTTS_E_INVALID_ARG;
+    if (!model || !voc || !gpu || !req || !out) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
-    /* Voice-clone path requires a reference audio; the ICL prompt construction
-     * is handled by qtts_prompt.c (next stage). */
-    if (!req->ref_audio_path || !*req->ref_audio_path) return QTTS_E_INVALID_ARG;
-    return generate_base(model, req, out);
+    /* 无参考音频时退化为 Base 文本转语音；ICL 提示构造尚未接入。 */
+    return generate_base(model, voc, gpu, req, out);
 }
 
-qtts_status_t qtts_generate_custom_voice(qtts_model_t* model,
+qtts_status_t qtts_generate_custom_voice(qtts_model_t* model, qtts_vocoder_t* voc,
+                                         qtts_gpu_t* gpu,
                                          const qtts_generate_request_t* req,
                                          qtts_audio_t* out)
 {
-    if (!model || !req || !out) return QTTS_E_INVALID_ARG;
+    if (!model || !voc || !gpu || !req || !out) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
     if (!req->speaker || !*req->speaker) return QTTS_E_INVALID_ARG;
-    return generate_base(model, req, out);
+    return generate_base(model, voc, gpu, req, out);
 }
 
-qtts_status_t qtts_generate_voice_design(qtts_model_t* model,
+qtts_status_t qtts_generate_voice_design(qtts_model_t* model, qtts_vocoder_t* voc,
+                                         qtts_gpu_t* gpu,
                                          const qtts_generate_request_t* req,
                                          qtts_audio_t* out)
 {
-    if (!model || !req || !out) return QTTS_E_INVALID_ARG;
+    if (!model || !voc || !gpu || !req || !out) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
     if (!req->instruct || !*req->instruct) return QTTS_E_INVALID_ARG;
-    return generate_base(model, req, out);
+    return generate_base(model, voc, gpu, req, out);
 }
 
 void qtts_audio_free(qtts_audio_t* audio)
