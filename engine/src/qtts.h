@@ -84,10 +84,23 @@ typedef struct {
 typedef struct {
     qtts_talker_cfg_t talker;
     qtts_talker_cfg_t predictor;
+    /* codec 特殊 token（talker 词表内） */
     int codec_eos_token_id;
     int codec_pad_id;
     int codec_bos_id;
+    int codec_nothink_id;
+    int codec_think_bos_id;
+    int codec_think_eos_id;
+    /* TTS 特殊 token（文本词表内，需经 text_projection 投影） */
+    int tts_bos_token_id;
+    int tts_eos_token_id;
+    int tts_pad_token_id;
+    /* chat template 边界 token（顶层配置） */
+    int im_start_token_id;
+    int im_end_token_id;
+    int assistant_token_id;
     int text_vocab_size;
+    int text_hidden_size;
     int speaker_enc_dim;
     int speaker_sample_rate;
     int output_sample_rate;   /* 24000 */
@@ -143,6 +156,15 @@ const qtts_device_tensor_t* qtts_model_codec_head(const qtts_model_t* model);
 const qtts_device_tensor_t* qtts_model_codec_embedding(const qtts_model_t* model);
 const qtts_device_tensor_t* qtts_model_text_embedding(const qtts_model_t* model);
 const qtts_device_tensor_t* qtts_model_predictor_lm_head(const qtts_model_t* model, int index);
+const qtts_device_tensor_t* qtts_model_predictor_codec_embedding(const qtts_model_t* model, int index);
+/* text_projection: 2 层 MLP + SiLU，把文本 embedding 投到 talker 隐维度 */
+const qtts_device_tensor_t* qtts_model_text_proj_fc1_w(const qtts_model_t* model);
+const qtts_device_tensor_t* qtts_model_text_proj_fc1_b(const qtts_model_t* model);
+const qtts_device_tensor_t* qtts_model_text_proj_fc2_w(const qtts_model_t* model);
+const qtts_device_tensor_t* qtts_model_text_proj_fc2_b(const qtts_model_t* model);
+/* small_to_mtp_projection：talker 隐维度 → 预测器隐维度（含 bias） */
+const qtts_device_tensor_t* qtts_model_small_to_mtp_w(const qtts_model_t* model);
+const qtts_device_tensor_t* qtts_model_small_to_mtp_b(const qtts_model_t* model);
 
 /* ---------------------------------------------------------------- pipeline */
 typedef struct {

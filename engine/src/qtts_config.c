@@ -89,7 +89,19 @@ qtts_status_t qtts_config_load(qtts_model_cfg_t* out, const char* config_json_pa
     out->codec_eos_token_id = get_int(talker, "codec_eos_token_id", 2150);
     out->codec_pad_id = get_int(talker, "codec_pad_id", 2148);
     out->codec_bos_id = get_int(talker, "codec_bos_id", 2149);
+    out->codec_nothink_id = get_int(talker, "codec_nothink_id", 2155);
+    out->codec_think_bos_id = get_int(talker, "codec_think_bos_id", 2156);
+    out->codec_think_eos_id = get_int(talker, "codec_think_eos_id", 2157);
+    /* TTS 特殊 token 位于 config.json 顶层，不在 talker_config 内 */
+    out->tts_bos_token_id = get_int(root, "tts_bos_token_id", 151672);
+    out->tts_eos_token_id = get_int(root, "tts_eos_token_id", 151673);
+    out->tts_pad_token_id = get_int(root, "tts_pad_token_id", 151671);
+    /* chat template 边界 token 位于 config.json 顶层 */
+    out->im_start_token_id = get_int(root, "im_start_token_id", 151644);
+    out->im_end_token_id = get_int(root, "im_end_token_id", 151645);
+    out->assistant_token_id = get_int(root, "assistant_token_id", 77091);
     out->text_vocab_size = get_int(talker, "text_vocab_size", 151936);
+    out->text_hidden_size = get_int(talker, "text_hidden_size", 2048);
     out->codec_frame_rate = get_int(talker, "position_id_per_seconds", 13);
     out->output_sample_rate = 24000;
 

@@ -1,15 +1,12 @@
-/* End-to-end generation pipeline for Qwen3-TTS.
+/* Qwen3-TTS 端到端合成 pipeline。
  *
- * Flow (Base / voice clone, matching qwen-tts + Faster-Qwen3-tts):
- *   1. Build token ids from the chat template:
+ * 路线（对齐 qwen-tts 的 non_streaming_mode）：
+ *   1. 按 chat template 分词：
  *        <|im_start|>assistant\n{text}<|im_end|>\n<|im_start|>assistant\n
- *   2. talker prefill over text embeddings + codec prompt embeddings
- *   3. autoregressive decode:
- *        - predictor generates 15 codebook tokens (CUDA-graphed in Faster)
- *        - talker consumes the 16-group codec and emits the next token
- *   4. speech_tokenizer decoder converts codec codes to 24 kHz PCM
- *
- * Text BPE uses the vendored tokenizer tables (vocab.json + merges.txt).
+ *   2. qtts_decode_build_prompt 构造 talker 的 prompt embedding 矩阵
+ *   3. qtts_decode_prefill 跑完 prompt，得到首个 codec token
+ *   4. qtts_decode_frame 逐帧生成 16 组 codec token
+ *   5. 声码器解码成 24 kHz PCM
  */
 #include "qtts.h"
 #include "qtts_decode.h"
@@ -20,39 +17,63 @@
 #include <string.h>
 
 /* ---------------------------------------------------------- chat template */
-/* Currently used by the decode stage; mark as potentially unused until the
- * autoregressive loop is wired in. */
-#if defined(__GNUC__)
-__attribute__((unused))
-#endif
-static int build_prompt_tokens(const char* text, int* out, int cap)
+/* 模板边界 token id 取自 config.json（im_start_token_id / im_end_token_id /
+ * assistant_token_id），均已与 HF Qwen2Tokenizer 实测核对。 */
+static int build_prompt_tokens(const qtts_model_cfg_t* cfg, const char* text,
+                               int* out, int cap)
 {
-    /* The special token ids come from config.json. For the native engine we
-     * encode the template boundary tokens as reserved ids from the tokenizer;
-     * the full BPE is implemented in qtts_tokenizer.c. This helper emits the
-     * template scaffolding and delegates the body to qtts_bpe_encode(). */
     extern int qtts_bpe_encode(const char* utf8, int* out, int cap);
 
-    static const int IM_START = 151644;
-    static const int IM_END = 151645;
-    static const int ASSISTANT = 78482;  /* token id of "assistant" in Qwen vocab */
+    const int IM_START = cfg->im_start_token_id;
+    const int IM_END = cfg->im_end_token_id;
+    const int ASSISTANT = cfg->assistant_token_id;
+    const int NL = 198; /* "\n" 在 Qwen2 词表中固定为 198 */
 
     int n = 0;
 #define PUSH(tok) do { if (n < cap) out[n++] = (tok); } while (0)
     PUSH(IM_START);
     PUSH(ASSISTANT);
-    PUSH(198);  /* \n */
-    n += qtts_bpe_encode(text, out + n, cap - n);
+    PUSH(NL);
+    {
+        int room = cap - n;
+        if (room <= 0) return -1;
+        int m = qtts_bpe_encode(text, out + n, room);
+        if (m <= 0) return -1;
+        n += m;
+    }
     PUSH(IM_END);
-    PUSH(198);
+    PUSH(NL);
     PUSH(IM_START);
     PUSH(ASSISTANT);
-    PUSH(198);
+    PUSH(NL);
 #undef PUSH
     return n;
 }
 
 /* ------------------------------------------------------------ generation */
+/* 调试钩子：设置环境变量 QTTS_DUMP_CODES=<路径> 时，把本次生成的 token 序列
+ * 落盘（int32: frames, groups, codes...；同目录 .ids 文件写 prompt token）。
+ * 仅供与参考实现逐 token 对齐，正常运行不产生任何 IO。 */
+static void maybe_dump_codes(const char* path, const int* codes, int frames,
+                             int groups, const int* ids, int n_ids)
+{
+    if (!path || !*path) return;
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(&frames, sizeof(int), 1, f);
+    fwrite(&groups, sizeof(int), 1, f);
+    fwrite(codes, sizeof(int), (size_t)frames * groups, f);
+    fclose(f);
+
+    char p2[1200];
+    snprintf(p2, sizeof(p2), "%s.ids", path);
+    f = fopen(p2, "wb");
+    if (!f) return;
+    fwrite(&n_ids, sizeof(int), 1, f);
+    fwrite(ids, sizeof(int), (size_t)n_ids, f);
+    fclose(f);
+}
+
 static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
                                    qtts_gpu_t* gpu,
                                    const qtts_generate_request_t* req,
@@ -61,38 +82,44 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
     if (!model || !voc || !gpu || !req || !req->text || !out) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
 
-    int prompt[512];
-    int n = build_prompt_tokens(req->text, prompt, 512);
-    if (n <= 0) return QTTS_E_INVALID_ARG;
+    const qtts_model_cfg_t* cfg = qtts_model_config(model);
+
+    int ids[768];
+    int n_ids = build_prompt_tokens(cfg, req->text, ids, 768);
+    if (n_ids <= 8) return QTTS_E_INVALID_ARG;
 
     qtts_decode_ctx_t* ctx = NULL;
     qtts_status_t st = qtts_decode_ctx_create(&ctx, model, gpu);
     if (st != QTTS_OK) return st;
 
-    int first = 0;
-    st = qtts_decode_prefill(ctx, prompt, n, qtts_model_text_embedding(model), &first);
+    const float* embeds = NULL;
+    int n_pos = 0;
+    st = qtts_decode_build_prompt(ctx, ids, n_ids, &embeds, &n_pos);
     if (st != QTTS_OK) { qtts_decode_ctx_destroy(ctx); return st; }
 
-    const qtts_model_cfg_t* cfg = qtts_model_config(model);
+    int first = 0;
+    st = qtts_decode_prefill(ctx, embeds, n_pos, &first);
+    if (st != QTTS_OK) { qtts_decode_ctx_destroy(ctx); return st; }
+
+    const int groups = cfg->talker.num_code_groups;
     int max_frames = req->max_new_tokens > 0 ? req->max_new_tokens : 200;
     if (max_frames > 4096) max_frames = 4096;
-    int* codes = (int*)malloc((size_t)max_frames * cfg->talker.num_code_groups * sizeof(int));
+    int* codes = (int*)malloc((size_t)max_frames * groups * sizeof(int));
     if (!codes) { qtts_decode_ctx_destroy(ctx); return QTTS_E_OOM; }
 
     int frames = 0;
-    int token = first;
     for (int f = 0; f < max_frames; ++f) {
-        int step[QTTS_MAX_CODE_GROUPS] = {0};
-        st = qtts_decode_codes(ctx, step, cfg->talker.num_code_groups, &token);
+        int* row = codes + (size_t)f * groups;
+        st = qtts_decode_frame(ctx, row, groups);
         if (st != QTTS_OK) break;
-        memcpy(codes + (size_t)f * cfg->talker.num_code_groups, step,
-               (size_t)cfg->talker.num_code_groups * sizeof(int));
         ++frames;
-        if (step[0] == cfg->codec_eos_token_id) break;
+        if (row[0] == cfg->codec_eos_token_id) break;
     }
     qtts_decode_ctx_destroy(ctx);
     if (st != QTTS_OK) { free(codes); return st; }
     if (frames <= 0) { free(codes); return QTTS_E_MODEL; }
+
+    maybe_dump_codes(getenv("QTTS_DUMP_CODES"), codes, frames, groups, ids, n_ids);
 
     float* samples = NULL;
     size_t ns = 0;

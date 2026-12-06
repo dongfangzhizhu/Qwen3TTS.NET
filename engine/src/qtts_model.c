@@ -187,6 +187,21 @@ const qtts_device_tensor_t* qtts_model_text_embedding(const qtts_model_t* model)
 const qtts_device_tensor_t* qtts_model_predictor_lm_head(const qtts_model_t* model, int index)
 { return (model && index >= 0 && index < QTTS_MAX_CODE_GROUPS)
         ? &model->predictor_lm_head[index] : NULL; }
+const qtts_device_tensor_t* qtts_model_predictor_codec_embedding(const qtts_model_t* model, int index)
+{ return (model && index >= 0 && index < QTTS_MAX_CODE_GROUPS)
+        ? &model->predictor_codec_embed[index] : NULL; }
+const qtts_device_tensor_t* qtts_model_text_proj_fc1_w(const qtts_model_t* model)
+{ return model ? &model->text_proj_fc1_w : NULL; }
+const qtts_device_tensor_t* qtts_model_text_proj_fc1_b(const qtts_model_t* model)
+{ return model ? &model->text_proj_fc1_b : NULL; }
+const qtts_device_tensor_t* qtts_model_text_proj_fc2_w(const qtts_model_t* model)
+{ return model ? &model->text_proj_fc2_w : NULL; }
+const qtts_device_tensor_t* qtts_model_text_proj_fc2_b(const qtts_model_t* model)
+{ return model ? &model->text_proj_fc2_b : NULL; }
+const qtts_device_tensor_t* qtts_model_small_to_mtp_w(const qtts_model_t* model)
+{ return model ? &model->small_to_mtp_w : NULL; }
+const qtts_device_tensor_t* qtts_model_small_to_mtp_b(const qtts_model_t* model)
+{ return model ? &model->small_to_mtp_b : NULL; }
 
 void qtts_model_free(qtts_model_t* model)
 {

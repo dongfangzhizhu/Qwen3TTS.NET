@@ -1,3 +1,13 @@
+/* 自回归 decode 引擎接口（qwen-tts 12Hz talker + code predictor）。
+ *
+ * 与上游 Qwen3TTSTalkerForConditionalGeneration.forward 的对应关系：
+ *   prefill  : 整段 prompt embedding 逐位置过 talker，末位取 codec_head → 首 token
+ *   frame    : predictor 独立 KV cache 生成 15 个 codebook，
+ *              与当前 token 的 embedding 求和 + tts_pad 作为 talker 下一步输入
+ *
+ * 只支持 non_streaming_mode（custom_voice / voice_design 的默认路径），
+ * 即文本整段预填、每步只补 tts_pad；streaming 文本模式尚未实现。
+ */
 #ifndef QTTS_DECODE_H
 #define QTTS_DECODE_H
 
@@ -14,18 +24,22 @@ qtts_status_t qtts_decode_ctx_create(qtts_decode_ctx_t** out,
 void qtts_decode_ctx_destroy(qtts_decode_ctx_t* ctx);
 const char* qtts_decode_last_error(qtts_decode_ctx_t* ctx);
 
-/* Prefill the talker with text token embeddings. Produces the first codec
- * token (argmax of codec_head) and fills the KV cache. */
-qtts_status_t qtts_decode_prefill(qtts_decode_ctx_t* ctx,
-                                  const int* token_ids, int n_tokens,
-                                  const qtts_device_tensor_t* text_embedding,
-                                  int* out_first_token);
+/* 构造 talker 的 prompt embedding 矩阵（设备端 [n_pos, hidden] 行主序）。
+ * ids 为完整 chat template token 序列：3 个前缀 + 正文 + 5 个后缀。
+ * 成功时 *out_embeds 指向引擎内部缓冲区，生命周期到 ctx 销毁。 */
+qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
+                                       const int* ids, int n_ids,
+                                       const float** out_embeds,
+                                       int* out_positions);
 
-/* One autoregressive step: predictor emits 16 codebook ids, talker consumes
- * them and emits the next token. */
-qtts_status_t qtts_decode_codes(qtts_decode_ctx_t* ctx, int* out_codes,
-                                int n_groups, int* out_token);
-qtts_status_t qtts_decode_step(qtts_decode_ctx_t* ctx, int* out_token);
+/* 以 prompt embedding 做 prefill，返回首个 codec token（codebook 0）。 */
+qtts_status_t qtts_decode_prefill(qtts_decode_ctx_t* ctx,
+                                  const float* device_embeds,
+                                  int n_positions, int* out_first_token);
+
+/* 生成一帧：写入 n_groups 组 codec token，并推进到下一帧的 codebook 0。 */
+qtts_status_t qtts_decode_frame(qtts_decode_ctx_t* ctx, int* out_codes,
+                                int n_groups);
 
 #ifdef __cplusplus
 }

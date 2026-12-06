@@ -334,7 +334,6 @@ __global__ void qtts_kernel_gather_row(const float* __restrict__ table,
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < hidden) dst[i] = table[(size_t)token_id * hidden + i];
 }
-
 qtts_status_t qtts_gpu_copy_embedding_row(const float* embedding, int vocab,
                                           int hidden, int token_id, float* dst,
                                           cudaStream_t stream)
@@ -345,4 +344,99 @@ qtts_status_t qtts_gpu_copy_embedding_row(const float* embedding, int vocab,
     int blocks = (hidden + threads - 1) / threads;
     qtts_kernel_gather_row<<<blocks, threads, 0, stream>>>(embedding, dst, hidden, token_id);
     return QTTS_OK;
+}
+
+/* ------------------------------------------------- HF 风格 RoPE（rotate_half） */
+/* HF 的 Qwen3 / Qwen2 系 rotate_half 配对方式是 (d, d + head_dim/2)，
+ * 不是相邻对 (2i, 2i+1)。talker 与 predictor 都用这个布局：
+ *   out[d]        = x[d]        * cos[d] - x[d + half] * sin[d]
+ *   out[d + half] = x[d + half] * cos[d] + x[d]        * sin[d]
+ *   cos[d] = cos(pos * theta^(-2d/head_dim))
+ * 三个 mrope 轴在纯文本序列上位置完全相同，故简化为单一位置。 */
+__global__ void qtts_kernel_rope_half(float* __restrict__ q,
+                                      float* __restrict__ k,
+                                      int head_dim, int n_heads, int n_kv_heads,
+                                      int position, float theta)
+{
+    int half = head_dim >> 1;
+    int head = blockIdx.y;              /* 0..n_heads-1 => q, 之后为 k */
+    int tid = threadIdx.x;
+    bool is_q = (head < n_heads);
+    int slot = is_q ? head : (head - n_heads);
+    int heads = is_q ? n_heads : n_kv_heads;
+    float* base = is_q ? q : k;
+    size_t row = (size_t)slot * head_dim;
+
+    for (int d = tid; d < half; d += blockDim.x) {
+        float freq = powf(theta, -2.0f * (float)d / (float)head_dim);
+        float angle = (float)position * freq;
+        float c = cosf(angle), s = sinf(angle);
+        size_t i0 = row + d;
+        size_t i1 = i0 + half;
+        float x0 = base[i0], x1 = base[i1];
+        base[i0] = x0 * c - x1 * s;
+        base[i1] = x1 * c + x0 * s;
+    }
+}
+
+void qtts_gpu_rope_half_launch(float* q, float* k, int head_dim, int n_heads,
+                               int n_kv_heads, int position, float theta,
+                               cudaStream_t stream)
+{
+    dim3 grid(1, n_heads + n_kv_heads, 1);
+    qtts_kernel_rope_half<<<grid, 128, 0, stream>>>(
+        q, k, head_dim, n_heads, n_kv_heads, position, theta);
+}
+
+/* -------------------------------------------------------- 逐元素辅助算子 */
+/* dst[i] += src[i]（行主序连续，长度 n） */
+__global__ void qtts_kernel_add_inplace(float* __restrict__ dst,
+                                        const float* __restrict__ src, int n)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) dst[i] += src[i];
+}
+
+void qtts_gpu_add_inplace(float* dst, const float* src, int n, cudaStream_t stream)
+{
+    int threads = 256;
+    int blocks = (n + threads - 1) / threads;
+    qtts_kernel_add_inplace<<<blocks, threads, 0, stream>>>(dst, src, n);
+}
+
+/* x[row, :] += bias[:] */
+__global__ void qtts_kernel_add_bias(float* __restrict__ x,
+                                     const float* __restrict__ bias,
+                                     int rows, int hidden)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int total = rows * hidden;
+    if (i < total) x[i] += bias[i % hidden];
+}
+
+void qtts_gpu_add_bias(float* x, const float* bias, int rows, int hidden,
+                       cudaStream_t stream)
+{
+    if (!bias) return;
+    int total = rows * hidden;
+    int threads = 256;
+    int blocks = (total + threads - 1) / threads;
+    qtts_kernel_add_bias<<<blocks, threads, 0, stream>>>(x, bias, rows, hidden);
+}
+
+/* SiLU，原地 */
+__global__ void qtts_kernel_silu(float* __restrict__ x, int n)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        float v = x[i];
+        x[i] = v / (1.0f + expf(-v));
+    }
+}
+
+void qtts_gpu_silu_inplace(float* x, int n, cudaStream_t stream)
+{
+    int threads = 256;
+    int blocks = (n + threads - 1) / threads;
+    qtts_kernel_silu<<<blocks, threads, 0, stream>>>(x, n);
 }
