@@ -53,6 +53,10 @@ internal static partial class NativeMethods
                    StringMarshalling = StringMarshalling.Utf8)]
     internal static partial IntPtr PromptInfo(string promptPath);
 
+    /// <summary>最近一次合成的统计，返回 JSON（需 FreeString 释放）。</summary>
+    [LibraryImport(LibraryName, EntryPoint = "qtts_last_stats")]
+    internal static partial IntPtr LastStats();
+
     /// <summary>最近一次错误文本（需 FreeString 释放）。</summary>
     [LibraryImport(LibraryName, EntryPoint = "qtts_last_error")]
     internal static partial IntPtr LastError();

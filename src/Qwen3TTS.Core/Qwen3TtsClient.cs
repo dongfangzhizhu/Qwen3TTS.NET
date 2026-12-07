@@ -98,20 +98,33 @@ public sealed class Qwen3TtsClient : IDisposable
             throw new DirectoryNotFoundException($"模型目录不存在: {dir}");
         }
 
-        var cfg = new HostConfig
+        HostConfig CfgFor(string key) => new()
         {
             ModelRoot = _config.ModelRoot,
-            ModelKey = modelKey,
+            ModelKey = key,
             Device = _config.Device,
             OutputRoot = _config.OutputRoot,
             CudaBin = _config.CudaBin,
         };
 
-        NativeHost next = new(cfg.ToJson(), _config.CudaBin);
-        NativeHost old = _host;
-        _host = next;
-        _modelKey = modelKey;
-        old.Dispose();
+        /* 先销毁旧引擎再装载新引擎。两个 1.7B 模型同时驻留会把峰值显存翻倍
+         * （bf16 权重 + 部分 FP32 张量，实测单模型已占 ~18 GB），而且新引擎的
+         * 显存布局会受旧引擎残留影响——同一 seed 会得到不同波形，表现为
+         * "切换模型后第一次合成偶尔是乱音频、且难以复现"。 */
+        string oldKey = _modelKey;
+        _host.Dispose();
+        try
+        {
+            _host = new NativeHost(CfgFor(modelKey).ToJson(), _config.CudaBin);
+            _modelKey = modelKey;
+        }
+        catch
+        {
+            // 回滚：尽量把原模型装回来，避免切换失败后客户端完全不可用
+            _host = new NativeHost(CfgFor(oldKey).ToJson(), _config.CudaBin);
+            _modelKey = oldKey;
+            throw;
+        }
     }
 
     /// <summary>合成语音。requiredModel 非空时会先确保该模型已加载。</summary>
@@ -141,7 +154,9 @@ public sealed class Qwen3TtsClient : IDisposable
             {
                 throw new InvalidOperationException("合成返回成功但未生成音频文件");
             }
-            return DescribeWav(path);
+            AudioInfo info = DescribeWav(path);
+            ApplyGenerationStats(info);
+            return info;
         }
         finally
         {
@@ -260,7 +275,9 @@ public sealed class Qwen3TtsClient : IDisposable
             fs.Position = 0;
             await fs.WriteAsync(header, 0, header.Length).ConfigureAwait(false);
         }
-        return DescribeWav(path); // 必须先关闭写入流再读取
+        AudioInfo info = DescribeWav(path); // 必须先关闭写入流再读取
+        ApplyGenerationStats(info);
+        return info;
     }
 
     /// <summary>流式 WAV 头：RIFF / data 长度均填 0xFFFFFFFF（未知长度约定），
@@ -481,6 +498,41 @@ public sealed class Qwen3TtsClient : IDisposable
     /// <summary>新格式角色目录：characters/&lt;name&gt;/。</summary>
     private string CharacterPath(string name) => Path.Combine(CharacterDir, SafeCharacterName(name));
 
+    /// <summary>
+    /// 定位角色档案：新格式目录（characters/&lt;name&gt;/character.json）优先，
+    /// 其次旧版扁平档案（characters/&lt;name&gt;.json）。
+    /// 旧版档案只有元数据，没有参考音频与固化 prompt，合成前必须区分对待。
+    /// </summary>
+    private bool TryResolveCharacter(string name, out string dir, out string metaPath, out bool legacy)
+    {
+        string safe = SafeCharacterName(name);
+        dir = Path.Combine(CharacterDir, safe);
+        metaPath = Path.Combine(dir, "character.json");
+        legacy = false;
+        if (File.Exists(metaPath))
+        {
+            return true;
+        }
+
+        string flat = Path.Combine(CharacterDir, safe + ".json");
+        if (File.Exists(flat))
+        {
+            dir = CharacterDir;
+            metaPath = flat;
+            legacy = true;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>读取角色档案（不做存在性校验，调用方先用 TryResolveCharacter）。</summary>
+    private static CharacterProfile LoadCharacterMeta(string metaPath)
+    {
+        return JsonSerializer.Deserialize<CharacterProfile>(
+            File.ReadAllText(metaPath, Encoding.UTF8), JsonOptions)
+            ?? throw new InvalidDataException("角色档案损坏: " + metaPath);
+    }
+
     public IReadOnlyList<CharacterProfile> ListCharacters()
     {
         var list = new List<CharacterProfile>();
@@ -502,6 +554,12 @@ public sealed class Qwen3TtsClient : IDisposable
                 {
                     // 固化状态由磁盘文件决定，避免元数据与实际不同步。
                     profile.HasPromptCache = File.Exists(Path.Combine(dir, profile.PromptFile));
+                    // 参考音频被手工删掉时不要谎报"可复用"
+                    if (!string.IsNullOrWhiteSpace(profile.ReferenceWav)
+                        && !File.Exists(Path.Combine(dir, profile.ReferenceWav)))
+                    {
+                        profile.ReferenceWav = "";
+                    }
                     list.Add(profile);
                 }
             }
@@ -511,18 +569,24 @@ public sealed class Qwen3TtsClient : IDisposable
             }
         }
 
-        // 兼容旧格式：characters/<name>.json（没有 prompt）。
+        // 兼容旧格式：characters/<name>.json（没有 prompt）。同名时以新格式为准。
+        var known = new HashSet<string>(list.Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
         foreach (string file in Directory.EnumerateFiles(CharacterDir, "*.json"))
         {
             try
             {
                 CharacterProfile? profile = JsonSerializer.Deserialize<CharacterProfile>(
                     File.ReadAllText(file, Encoding.UTF8), JsonOptions);
-                if (profile is not null)
+                if (profile is null) continue;
+                if (string.IsNullOrWhiteSpace(profile.Name))
                 {
-                    profile.HasPromptCache = false;
-                    list.Add(profile);
+                    // 老档案可能没写 name，退回文件名，否则前端拿不到可用的角色名
+                    profile.Name = Path.GetFileNameWithoutExtension(file);
                 }
+                if (!known.Add(profile.Name)) continue;
+                profile.HasPromptCache = false;
+                profile.IsLegacy = true;
+                list.Add(profile);
             }
             catch (JsonException)
             {
@@ -553,11 +617,13 @@ public sealed class Qwen3TtsClient : IDisposable
     /// <summary>
     /// 用参考音频固化角色：复制参考音频到角色目录，提取 ICL prompt 并落盘。
     /// 这是上游 Voice Design then Clone / Voice Clone 工作流的 .NET 对应实现。
+    /// overwrite=true 时覆盖同名角色（用于"音色设计保存"重复保存同一角色名）。
     /// </summary>
     public async Task<CharacterProfile> SaveCharacterFromAudioAsync(
         string name, string refAudio, string refText,
         string? instruct = null, string language = "Chinese", string source = "voice_clone",
-        string? modelKey = null)
+        string? modelKey = null, bool overwrite = false,
+        string? sampleText = null, string? sampleUrl = null)
     {
         if (!File.Exists(refAudio))
         {
@@ -570,7 +636,8 @@ public sealed class Qwen3TtsClient : IDisposable
 
         string safe = SafeCharacterName(name);
         string dir = CharacterPath(safe);
-        if (Directory.Exists(dir) && File.Exists(Path.Combine(dir, "character.json")))
+        bool exists = Directory.Exists(dir) && File.Exists(Path.Combine(dir, "character.json"));
+        if (exists && !overwrite)
         {
             throw new InvalidOperationException($"角色已存在: {safe}；换名字或先删除");
         }
@@ -606,11 +673,21 @@ public sealed class Qwen3TtsClient : IDisposable
                 Source = source,
                 SampleRate = probe.SampleRate,
                 CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                SampleText = sampleText ?? "",
+                SampleUrl = sampleUrl ?? "",
             };
             string meta = Path.Combine(dir, "character.json");
             File.WriteAllText(meta,
                 JsonSerializer.Serialize(profile, new JsonSerializerOptions { WriteIndented = true }),
                 Encoding.UTF8);
+
+            // 旧版扁平档案同名时删除，避免角色列表里出现两个同名角色。
+            string legacy = Path.Combine(CharacterDir, safe + ".json");
+            if (File.Exists(legacy))
+            {
+                try { File.Delete(legacy); } catch (IOException) { /* 迁移失败不影响新档案 */ }
+            }
+
             profile.HasPromptCache = true;
             return profile;
         }
@@ -623,15 +700,18 @@ public sealed class Qwen3TtsClient : IDisposable
     /// <summary>替换 reference.wav 后重建 prompt.qprompt。</summary>
     public async Task<CharacterProfile> RebuildCharacterPromptAsync(string name)
     {
-        string dir = CharacterPath(name);
-        string meta = Path.Combine(dir, "character.json");
-        if (!File.Exists(meta))
+        if (!TryResolveCharacter(name, out string dir, out string meta, out bool legacy))
         {
             throw new FileNotFoundException($"角色不存在: {name}");
         }
-        CharacterProfile profile = JsonSerializer.Deserialize<CharacterProfile>(
-            File.ReadAllText(meta, Encoding.UTF8), JsonOptions)
-            ?? throw new InvalidDataException("角色档案损坏: " + meta);
+        if (legacy)
+        {
+            // 旧版扁平档案没有参考音频，无法原地重建；覆盖式重新固化即可迁移。
+            throw new InvalidOperationException(
+                $"角色 {name} 是旧版扁平档案（无参考音频），无法重建 prompt。" +
+                "请到「复制音色」用同名重新固化，或删除该档案。");
+        }
+        CharacterProfile profile = LoadCharacterMeta(meta);
         if (string.IsNullOrWhiteSpace(profile.RefText))
         {
             throw new InvalidOperationException("角色缺少 refText，无法重建 prompt");
@@ -669,15 +749,11 @@ public sealed class Qwen3TtsClient : IDisposable
     public async Task<AudioInfo> SynthesizeWithCharacterAsync(
         string name, string text, CancellationToken cancellationToken = default)
     {
-        string dir = CharacterPath(name);
-        string meta = Path.Combine(dir, "character.json");
-        if (!File.Exists(meta))
+        if (!TryResolveCharacter(name, out string dir, out string meta, out bool legacy))
         {
             throw new FileNotFoundException($"角色不存在: {name}");
         }
-        CharacterProfile profile = JsonSerializer.Deserialize<CharacterProfile>(
-            File.ReadAllText(meta, Encoding.UTF8), JsonOptions)
-            ?? throw new InvalidDataException("角色档案损坏: " + meta);
+        CharacterProfile profile = LoadCharacterMeta(meta);
 
         string? promptPath = null;
         string? refPath = null;
@@ -692,14 +768,24 @@ public sealed class Qwen3TtsClient : IDisposable
         }
         if (promptPath is null && refPath is null)
         {
-            throw new InvalidOperationException($"角色 {name} 既没有固化 prompt 也没有参考音频");
+            // 这里的提示必须能指导用户自救：旧版档案与"只存了元数据的设计角色"
+            // 都不可复用，但处置方式不同。
+            throw new InvalidOperationException(
+                legacy
+                    ? $"角色 {name} 是旧版扁平档案（只有元数据），没有参考音频与固化 prompt，无法复用。" +
+                      "请在①音色设计里用同名重新保存（保存时会自动固化），或用③复制音色重新固化。"
+                    : $"角色 {name} 没有固化 prompt，也没有参考音频，无法复用。" +
+                      "请在①音色设计里重新保存该音色（保存时会自动固化），或删除后重新创建。");
         }
 
         var request = new SynthesisRequest
         {
             Text = text,
             Language = profile.Language,
-            Instruct = profile.Instruct,
+            /* base 模型不支持 instruct（上游 SupportsInstruct=false）：音色已经固化在
+             * .qprompt 里，再把 voice_design 的 instruct 塞进 base 的 prompt 只会让
+             * 分布跑偏，实测会出现"音色对了但内容乱"的情况，因此这里显式清空。 */
+            Instruct = "",
             RefText = profile.RefText,
             RefAudio = refPath,
             IclMode = true,
@@ -721,7 +807,9 @@ public sealed class Qwen3TtsClient : IDisposable
             {
                 throw new InvalidOperationException($"角色合成失败 (rc={rc}): {NativeHost.LastError()}");
             }
-            return DescribeWav(path);
+            AudioInfo info = DescribeWav(path);
+            ApplyGenerationStats(info);
+            return info;
         }
         finally
         {
@@ -733,6 +821,21 @@ public sealed class Qwen3TtsClient : IDisposable
     {
         return !string.IsNullOrWhiteSpace(profile.PromptFile)
                && File.Exists(Path.Combine(dir, profile.PromptFile));
+    }
+
+    /// <summary>把 native 的帧数/EOS 统计补进结果，供上层提示"音频被截断"。</summary>
+    private static void ApplyGenerationStats(AudioInfo info)
+    {
+        try
+        {
+            GenerationStats stats = NativeHost.LastStats();
+            info.Frames = stats.Frames;
+            info.Truncated = !stats.HitEos;
+        }
+        catch (InvalidOperationException)
+        {
+            // 统计只是诊断信息，取不到不影响合成结果本身
+        }
     }
 
     public bool DeleteCharacter(string name)

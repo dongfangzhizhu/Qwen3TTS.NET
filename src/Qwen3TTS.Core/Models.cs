@@ -70,6 +70,14 @@ public sealed class AudioInfo
 
     [JsonPropertyName("size_bytes")]
     public long SizeBytes { get; set; }
+
+    /// <summary>本次生成是否跑满 max_new_tokens 而没有生成 EOS（音频被截断）。</summary>
+    [JsonPropertyName("truncated")]
+    public bool Truncated { get; set; }
+
+    /// <summary>生成的 codec 帧数（不含 EOS 帧）。</summary>
+    [JsonPropertyName("frames")]
+    public int Frames { get; set; }
 }
 
 /// <summary>流式合成吐出的一段 PCM（float32 mono）。</summary>
@@ -84,6 +92,8 @@ public sealed record AudioChunk(float[] Samples, int SampleRate)
         for (int i = 0; i < Samples.Length; ++i)
         {
             float v = Samples[i];
+            // NaN/Inf 来自声码器发散，转换到 short 是未定义行为，直接静音
+            if (!float.IsFinite(v)) v = 0f;
             if (v > 1f) v = 1f; else if (v < -1f) v = -1f;
             short s = (short)(v < 0 ? v * 32768 : v * 32767);
             bytes[2 * i] = (byte)(s & 0xff);
@@ -184,6 +194,14 @@ public sealed class CharacterProfile
 
     [JsonIgnore]
     public bool HasReference => !string.IsNullOrWhiteSpace(ReferenceWav);
+
+    /// <summary>旧版扁平档案（characters/&lt;name&gt;.json），只有元数据，不可直接复用。</summary>
+    [JsonIgnore]
+    public bool IsLegacy { get; set; }
+
+    /// <summary>是否可直接复用：有固化 prompt，或有参考音频可以现算。</summary>
+    [JsonIgnore]
+    public bool IsReusable => HasPrompt || HasReference;
 
     /// <summary>由 ListCharacters 扫描磁盘填充，避免元数据与实际文件不同步。</summary>
     [JsonIgnore]

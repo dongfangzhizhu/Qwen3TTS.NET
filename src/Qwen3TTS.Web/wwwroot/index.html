@@ -147,10 +147,10 @@
 
   <!-- ③ 复制音色 -->
   <section class="panel" id="clone">
-    <div class="banner" id="c_banner">参考音频只接受 <b>WAV</b>（PCM 8/16/24/32 或 IEEE float32），引擎内部会自动重采样到 24 kHz 并下混为单声道，建议 3–10 秒、单人、少噪声。当前走 x-vector 路线（ICL 模式尚未接入）。</div>
+    <div class="banner" id="c_banner">参考音频只接受 <b>WAV</b>（PCM 8/16/24/32 或 IEEE float32），引擎内部会自动重采样到 24 kHz 并下混为单声道，建议 3–10 秒、单人、少噪声。填写参考音频文本即走 <b>ICL 复刻</b>（音色更稳、更接近原声）；留空则退回 x-vector 路线。</div>
     <label>参考音频</label>
     <input id="c_file" type="file" accept=".wav,audio/wav" />
-    <label>参考音频文本（可选，仅 ICL 模式需要）</label>
+    <label>参考音频文本（强烈建议填写：填了才启用 ICL 复刻）</label>
     <input id="c_reftext" placeholder="参考音频里说的那句话" />
     <label>合成文本</label>
     <textarea id="c_text">你好，我正在用一段参考音频复刻出来的音色说话。</textarea>
@@ -215,6 +215,16 @@ const modelLabels = {
 function setStatus(el, text, kind) {
   el.textContent = text;
   el.className = 'status' + (kind ? ' ' + kind : '');
+}
+
+// 没命中 EOS 说明跑满了 max_new_tokens：这类音频通常"停不下来"、内容乱，
+// 不能当成功结果展示，必须明确提示，用户才有机会换参数/换文本重试。
+function audioStatus(el, text, audio) {
+  if (audio && audio.truncated) {
+    setStatus(el, text + '｜注意：本次生成未正常结束（跑满 max_new_tokens），音频很可能异常', 'err');
+  } else {
+    setStatus(el, text, 'ok');
+  }
 }
 
 async function api(path, options) {
@@ -324,12 +334,14 @@ async function refreshCharacters() {
   for (const c of list) {
     const o = document.createElement('option');
     o.value = c.name;
-    o.textContent = c.name + ' · ' + (modelLabels[c.model_key] || c.model_key);
+    const label = c.name + ' · ' + (modelLabels[c.model_key] || c.model_key);
+    o.textContent = c.reusable ? label : (label + '（未固化，不可复用）');
     $('r_pick').appendChild(o);
 
     const card = document.createElement('div');
     card.className = 'card';
-    card.innerHTML = '<h4>' + escapeHtml(c.name) + '</h4><p>' + escapeHtml(c.instruct || '') + '</p>';
+    card.innerHTML = '<h4>' + escapeHtml(c.name) + '</h4><p>' + escapeHtml(c.instruct || '') +
+      (c.reusable ? '' : '　<b>（未固化：无参考音频/固化 prompt，不可复用）</b>') + '</p>';
     const ops = document.createElement('div');
     ops.className = 'ops';
     if (c.sample_url) {
@@ -457,8 +469,11 @@ $('d_gen').onclick = async () => {
     state.audio.design = items[0] || null;
     renderCandidates(items);
     if (state.audio.design) playInto($('d_audio'), state.audio.design.url);
+    const bad = items.filter(i => i.truncated).length;
     setStatus($('d_status'), '完成：' + items.length + ' 条候选，' +
-      (performance.now() - t0).toFixed(0) + 'ms。点击候选卡片中的按钮可选择要固化的音色。', 'ok');
+      (performance.now() - t0).toFixed(0) + 'ms。点击候选卡片中的按钮可选择要固化的音色。' +
+      (bad ? '｜注意：有 ' + bad + ' 条未正常结束（跑满 max_new_tokens），这些候选可能异常' : ''),
+      bad ? 'err' : 'ok');
   } catch (e) {
     setStatus($('d_status'), '失败：' + e.message, 'err');
   } finally {
@@ -469,22 +484,42 @@ $('d_gen').onclick = async () => {
 $('d_save').onclick = async () => {
   const name = $('d_name').value.trim();
   if (!name) { setStatus($('d_status'), '请先填写角色名称', 'err'); return; }
+  const design = state.audio.design;
+  if (!design) {
+    setStatus($('d_status'), '请先点击「生成候选」并选定一条候选样音——保存时用它固化音色，否则角色无法复用', 'err');
+    return;
+  }
+  const sampleText = $('d_text').value.trim();
+  if (!sampleText) {
+    setStatus($('d_status'), '请先填写试听文本：它会被当作参考音频的逐字稿参与固化', 'err');
+    return;
+  }
+  busy($('d_save'), $('d_status'), '保存并固化音色中…（会切到 Base 模型提取参考编码，需要数秒）');
   try {
     const body = {
       name,
       instruct: $('d_instruct').value.trim(),
       language: $('d_lang').value,
       modelKey: 'voice_design',
-      sampleText: $('d_text').value.trim(),
-      sampleUrl: state.audio.design ? state.audio.design.url : ''
+      sampleText,
+      sampleUrl: design.url
     };
-    await api('/api/characters', {
+    const saved = await api('/api/characters', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     });
-    setStatus($('d_status'), '已保存角色：' + name, 'ok');
+    // 以后端实际落盘的名字为准（可能被过滤掉非法字符），否则复用时会找不到角色
+    const realName = saved.name || name;
+    $('d_name').value = realName;
     await refreshCharacters();
+    if (saved.frozen_audio) {
+      setStatus($('d_status'), '已保存并固化：' + realName + '，可直接在②复用音色里使用', 'ok');
+    } else {
+      setStatus($('d_status'), '只保存了元数据：' + realName + '，没有固化音色，暂不可复用', 'err');
+    }
   } catch (e) {
     setStatus($('d_status'), '保存失败：' + e.message, 'err');
+  } finally {
+    $('d_save').disabled = false;
   }
 };
 
@@ -504,7 +539,7 @@ $('r_gen').onclick = async () => {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     });
     playInto($('r_audio'), audio.url);
-    setStatus($('r_status'), '完成：' + audio.duration_s.toFixed(2) + 's，' + audio.url, 'ok');
+    audioStatus($('r_status'), '完成：' + audio.duration_s.toFixed(2) + 's，' + audio.url, audio);
   } catch (e) {
     setStatus($('r_status'), '失败：' + e.message, 'err');
   } finally {
@@ -548,19 +583,23 @@ $('c_gen').onclick = async () => {
     form.append('file', file);
     const uploaded = await api('/api/upload', { method: 'POST', body: form });
     setStatus($('c_status'), '已上传，提取音色嵌入并合成…', 'busy');
+    const refText = $('c_reftext').value.trim();
     const audio = await api('/api/clone', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(Object.assign({
         refAudio: uploaded.path,
-        refText: $('c_reftext').value.trim() || null,
+        refText: refText || null,
+        // 有逐字稿就走 ICL：x-vector 单独复刻在 Base 上不稳定，容易出"跑了但内容乱"的音频
+        iclMode: !!refText,
         text: $('c_text').value.trim(),
         language: $('c_lang').value,
         modelKey: 'base'
       }, params('c')))
     });
     playInto($('c_audio'), audio.url);
-    setStatus($('c_status'), '复刻完成：' + audio.duration_s.toFixed(2) + 's，耗时 ' +
-      (performance.now() - t0).toFixed(0) + 'ms，峰值 ' + audio.peak, 'ok');
+    audioStatus($('c_status'), '复刻完成（' + (refText ? 'ICL' : 'x-vector') + '）：' +
+      audio.duration_s.toFixed(2) + 's，耗时 ' +
+      (performance.now() - t0).toFixed(0) + 'ms，峰值 ' + audio.peak, audio);
   } catch (e) {
     setStatus($('c_status'), '未完成：' + e.message, 'err');
   } finally {

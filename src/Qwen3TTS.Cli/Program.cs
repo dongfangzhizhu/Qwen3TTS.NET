@@ -84,7 +84,11 @@ async Task<object?> ExecuteAsync(CliOptions options)
             throw new ArgumentException("speak 需要 --name");
         }
         AudioInfo spoken = await client.SynthesizeWithCharacterAsync(options.Name, options.Text);
-        return new { spoken.Name, spoken.Url, spoken.Path, spoken.DurationS, spoken.SampleRate, spoken.Peak };
+        return new
+        {
+            spoken.Name, spoken.Url, spoken.Path, spoken.DurationS,
+            spoken.SampleRate, spoken.Peak, spoken.Truncated, spoken.Frames,
+        };
     }
     if (options.Command == "design" && string.IsNullOrWhiteSpace(options.Instruct))
     {
@@ -121,6 +125,8 @@ async Task<object?> ExecuteAsync(CliOptions options)
         audio.DurationS,
         audio.SampleRate,
         audio.Peak,
+        audio.Truncated,
+        audio.Frames,
         model = modelKey,
         streaming = options.Streaming,
     };

@@ -23,6 +23,22 @@ public sealed class PromptInfo
     public int XvecDim { get; set; }
 }
 
+/// <summary>最近一次合成的统计（native qtts_last_stats）。</summary>
+public sealed class GenerationStats
+{
+    /// <summary>读取是否成功。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    /// <summary>生成的 codec 帧数（不含 EOS 帧）。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("frames")]
+    public int Frames { get; set; }
+
+    /// <summary>是否正常生成 EOS；false 表示被 max_new_tokens 截断。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("hit_eos")]
+    public bool HitEos { get; set; }
+}
+
 /// <summary>
 /// 纯 C/CUDA 引擎的托管包装。
 /// 负责定位 native 动态库、预加载 CUDA 运行时依赖、管理引擎句柄生命周期。
@@ -150,6 +166,20 @@ public sealed class NativeHost : IDisposable
 
     /// <summary>最近一次 native 错误文本。</summary>
     public static string LastError() => MarshalAndFree(NativeMethods.LastError());
+
+    /// <summary>最近一次合成的统计（帧数 + 是否命中 EOS）。</summary>
+    public static GenerationStats LastStats()
+    {
+        EnsureLoaded();
+        IntPtr ptr = NativeMethods.LastStats();
+        if (ptr == IntPtr.Zero)
+        {
+            throw new InvalidOperationException($"读取生成统计失败: {LastError()}");
+        }
+        string json = MarshalAndFree(ptr);
+        return System.Text.Json.JsonSerializer.Deserialize<GenerationStats>(json)
+               ?? throw new InvalidOperationException("生成统计无法解析: " + json);
+    }
 
     private static string MarshalAndFree(IntPtr ptr)
     {

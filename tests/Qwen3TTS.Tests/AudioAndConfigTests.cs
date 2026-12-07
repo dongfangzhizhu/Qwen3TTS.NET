@@ -235,4 +235,46 @@ public sealed class AudioAndConfigTests
         Assert.That(json, Does.Contain("prompt.qprompt"));
         Assert.That(json, Does.Contain("\"icl_mode\":true"));
     }
+
+    [Test]
+    public void AudioChunk_ToPcm16_SilencesNonFiniteSamples()
+    {
+        // 声码器偶发数值发散会产生 NaN/Inf，直接转 short 是未定义行为，会变成爆音
+        var chunk = new AudioChunk(new[] { float.NaN, float.PositiveInfinity,
+                                           float.NegativeInfinity, 0.5f }, 24000);
+        byte[] pcm = chunk.ToPcm16();
+
+        Assert.That(BitConverter.ToInt16(pcm, 0), Is.EqualTo(0));
+        Assert.That(BitConverter.ToInt16(pcm, 2), Is.EqualTo(0));
+        Assert.That(BitConverter.ToInt16(pcm, 4), Is.EqualTo(0));
+        Assert.That(BitConverter.ToInt16(pcm, 6), Is.EqualTo(16383));
+    }
+
+    [Test]
+    public void CharacterProfile_IsReusable_NeedsPromptOrReference()
+    {
+        // 只存元数据的角色（音色设计早期实现）不能复用，前端据此提示
+        var metaOnly = new CharacterProfile { Name = "only_meta", Instruct = "x" };
+        Assert.That(metaOnly.IsReusable, Is.False);
+
+        var withRef = new CharacterProfile { Name = "with_ref", ReferenceWav = "reference.wav" };
+        Assert.That(withRef.IsReusable, Is.True);
+
+        var withPrompt = new CharacterProfile { Name = "with_prompt", PromptFile = "prompt.qprompt" };
+        withPrompt.HasPromptCache = true;
+        Assert.That(withPrompt.IsReusable, Is.True);
+
+        var legacy = new CharacterProfile { Name = "legacy" };
+        legacy.IsLegacy = true;
+        Assert.That(legacy.IsReusable, Is.False);
+    }
+
+    [Test]
+    public void AudioInfo_DefaultsToNotTruncated()
+    {
+        // 未跑满 max_new_tokens 的常规结果不应被误报为截断
+        var info = new AudioInfo { Name = "a.wav", DurationS = 2.0 };
+        Assert.That(info.Truncated, Is.False);
+        Assert.That(info.Frames, Is.EqualTo(0));
+    }
 }

@@ -63,6 +63,22 @@ async Task<IResult> Run(Func<Task<object?>> action)
     }
 }
 
+/// <summary>把 /audio/xxx.wav 这样的播放地址映射回输出目录里的真实文件。</summary>
+string? ResolveAudioFile(string? url)
+{
+    if (string.IsNullOrWhiteSpace(url)) return null;
+    string name = url;
+    int slash = name.LastIndexOf('/');
+    if (slash >= 0) name = name[slash..];
+    name = Uri.UnescapeDataString(name.TrimStart('/'));
+    if (name.Length == 0 || name.Contains("..") || name.Contains('/') || name.Contains('\\'))
+    {
+        return null;
+    }
+    string path = Path.Combine(client.AudioDir, name);
+    return File.Exists(path) ? path : null;
+}
+
 app.MapGet("/api/health", () =>
 {
     VersionInfo? version = JsonSerializer.Deserialize<VersionInfo>(Qwen3TtsClient.Version, jsonOptions);
@@ -219,13 +235,36 @@ app.MapGet("/api/characters", () => Run(() => Task.FromResult<object?>(new
         p.Name, p.Instruct, p.Language, p.ModelKey, p.CreatedAt, p.RefText,
         p.ReferenceWav, p.PromptFile, p.Candidates, p.Source, p.SampleRate,
         p.SampleText, p.SampleUrl, has_prompt = p.HasPrompt,
+        has_reference = p.HasReference, legacy = p.IsLegacy, reusable = p.IsReusable,
     }).ToList(),
     count = client.ListCharacters().Count,
 })));
 
+// 保存角色。带样音（音色设计选中的候选）时**必须**同时固化 ICL prompt，
+// 否则角色只有元数据，下次"复用音色"必然失败——这正是"保存成功但复用报错"的根源。
 app.MapPost("/api/characters", (CharacterRequest req) =>
-    Run(() =>
+    Run(async () =>
     {
+        string? sampleFile = ResolveAudioFile(req.SampleUrl);
+        string refText = (req.SampleText ?? "").Trim();
+        if (sampleFile is not null && refText.Length > 0)
+        {
+            CharacterProfile frozen = await client.SaveCharacterFromAudioAsync(
+                req.Name, sampleFile, refText, req.Instruct,
+                string.IsNullOrWhiteSpace(req.Language) ? "Chinese" : req.Language,
+                "voice_design",
+                string.IsNullOrWhiteSpace(req.ModelKey) ? "voice_design" : req.ModelKey,
+                overwrite: true, sampleText: refText, sampleUrl: req.SampleUrl);
+            return (object)new
+            {
+                profile = frozen,
+                name = frozen.Name,
+                has_prompt = frozen.HasPrompt,
+                frozen_audio = true,
+            };
+        }
+
+        // 没有样音：只能存元数据。返回 frozen_audio=false，前端据此提示不可复用。
         var profile = new CharacterProfile
         {
             Name = req.Name,
@@ -235,7 +274,14 @@ app.MapPost("/api/characters", (CharacterRequest req) =>
             SampleText = req.SampleText ?? "",
             SampleUrl = req.SampleUrl ?? "",
         };
-        return Task.FromResult<object?>(client.SaveCharacter(profile));
+        CharacterProfile saved = client.SaveCharacter(profile);
+        return (object)new
+        {
+            profile = saved,
+            name = saved.Name,
+            has_prompt = saved.HasPrompt,
+            frozen_audio = false,
+        };
     }));
 
 app.MapDelete("/api/characters/{name}", (string name) =>
