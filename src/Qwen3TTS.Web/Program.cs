@@ -100,6 +100,22 @@ app.MapPost("/api/design", (DesignRequest req) =>
         return audio;
     }));
 
+// 多候选音色设计：同一 instruct 生成 1..5 条样音，供前端试听挑选。
+app.MapPost("/api/design/candidates", (DesignRequest req) =>
+    Run(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(req.Instruct))
+        {
+            throw new ArgumentException("instruct 不能为空：音色设计需要自然语言描述");
+        }
+        SynthesisRequest baseRequest = req.ToSynthesisRequest();
+        string modelKey = req.ModelKey ?? "voice_design";
+        IReadOnlyList<AudioInfo> audios = await DesignCandidates.GenerateAsync(
+            baseRequest, req.Count,
+            candidate => client.SynthesizeAsync(candidate, modelKey));
+        return (object)new { candidates = audios, count = audios.Count };
+    }));
+
 // 复用音色：按已保存角色档案重建请求（instruct / 语言 / 模型固化在档案里）。
 app.MapPost("/api/reuse/speak", (ReuseSpeakRequest req) =>
     Run(async () =>
@@ -251,6 +267,7 @@ public sealed record DesignRequest : SynthesisArgs
 {
     public string? Instruct { get; init; }
     public string? ModelKey { get; init; }
+    public int Count { get; init; } = 1;
 
     public new SynthesisRequest ToSynthesisRequest()
     {

@@ -111,9 +111,13 @@
         <div><label>最大帧数</label><input id="d_max" type="number" value="1024" /></div>
       </div>
     </details>
+    <div class="row">
+      <div><label>候选数量（1–5，生成后可试听挑选）</label><input id="d_count" type="number" min="1" max="5" step="1" value="1" /></div>
+    </div>
     <button id="d_gen">生成音色样音</button>
     <div class="status" id="d_status">等待操作</div>
     <audio id="d_audio" controls hidden></audio>
+    <div class="cards" id="d_candidates"></div>
     <div class="row">
       <div><label>保存为角色（名称）</label><input id="d_name" placeholder="例如：温润女声" /></div>
       <div><label>&nbsp;</label><button class="ghost" id="d_save">保存到角色库</button></div>
@@ -385,6 +389,34 @@ function busy(button, statusEl, text) {
 }
 
 // ------------------------------------------------------------ ① 音色设计
+function renderCandidates(items) {
+  const box = $('d_candidates');
+  box.innerHTML = '';
+  items.forEach((audio, i) => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = '<h4>候选 ' + (i + 1) + '</h4><p>' +
+      audio.duration_s.toFixed(2) + 's · 峰值 ' + audio.peak + '</p>';
+    const a = document.createElement('audio');
+    a.controls = true;
+    a.src = audio.url + '?t=' + Date.now();
+    card.appendChild(a);
+    const pick = document.createElement('button');
+    pick.className = i === 0 ? 'small' : 'ghost small';
+    pick.textContent = i === 0 ? '已选用' : '选用此候选';
+    pick.onclick = () => {
+      state.audio.design = audio;
+      playInto($('d_audio'), audio.url);
+      [...box.querySelectorAll('button')].forEach(b => { b.className = 'ghost small'; b.textContent = '选用此候选'; });
+      pick.className = 'small';
+      pick.textContent = '已选用';
+      setStatus($('d_status'), '已选用候选 ' + (i + 1) + '，保存角色时将使用这段样音', 'ok');
+    };
+    card.appendChild(pick);
+    box.appendChild(card);
+  });
+}
+
 $('d_gen').onclick = async () => {
   const btn = $('d_gen');
   busy(btn, $('d_status'), '音色设计中…');
@@ -394,15 +426,19 @@ $('d_gen').onclick = async () => {
       instruct: $('d_instruct').value.trim(),
       text: $('d_text').value.trim(),
       language: $('d_lang').value,
-      modelKey: 'voice_design'
+      modelKey: 'voice_design',
+      count: Math.max(1, Math.min(5, parseInt($('d_count').value || '1', 10)))
     }, params('d'));
-    const audio = await api('/api/design', {
+    const data = await api('/api/design/candidates', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     });
-    state.audio.design = audio;
-    playInto($('d_audio'), audio.url);
-    setStatus($('d_status'), '完成：' + audio.duration_s.toFixed(2) + 's，' +
-      (performance.now() - t0).toFixed(0) + 'ms，峰值 ' + audio.peak, 'ok');
+    const items = data.candidates || [];
+    state.audio.candidates = items;
+    state.audio.design = items[0] || null;
+    renderCandidates(items);
+    if (state.audio.design) playInto($('d_audio'), state.audio.design.url);
+    setStatus($('d_status'), '完成：' + items.length + ' 条候选，' +
+      (performance.now() - t0).toFixed(0) + 'ms。点击候选卡片中的按钮可选择要固化的音色。', 'ok');
   } catch (e) {
     setStatus($('d_status'), '失败：' + e.message, 'err');
   } finally {
