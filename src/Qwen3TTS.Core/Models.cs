@@ -109,6 +109,8 @@ public sealed class SynthesisRequest
     public string? RefText { get; set; }
     /// <summary>true 时启用 ICL ref_code 音色复刻（需 ref_audio + ref_text，且仅 Base 模型支持）；false（默认）为 x-vector 克隆。</summary>
     public bool IclMode { get; set; }
+    /// <summary>固化的角色 prompt（.qprompt）；非空时跳过 ref_audio 的特征提取。</summary>
+    public string? PromptFile { get; set; }
     public float Temperature { get; set; } = 0.9f;
     public int TopK { get; set; } = 50;
     public float TopP { get; set; } = 1.0f;
@@ -124,7 +126,12 @@ public sealed class SynthesisRequest
     public float? SubtalkerTemperature { get; set; }
 }
 
-/// <summary>角色档案：把一次「音色设计」的 instruct 固化成可复用条目。</summary>
+/// <summary>
+/// 角色档案：把一次音色设计/复制固化为可复用条目。
+/// 目录结构对齐上游 characters.py：characters/&lt;name&gt;/character.json +
+/// reference.wav + prompt.qprompt（native 格式，对应上游 prompt.pt）+ candidates/。
+/// 旧的扁平 characters/&lt;name&gt;.json 仍可读取，但没有 prompt。
+/// </summary>
 public sealed class CharacterProfile
 {
     [JsonPropertyName("name")]
@@ -147,6 +154,40 @@ public sealed class CharacterProfile
 
     [JsonPropertyName("sample_url")]
     public string SampleUrl { get; set; } = "";
+
+    /// <summary>参考音频逐字稿（ICL 模式必需，合成时用于分词文本段）。</summary>
+    [JsonPropertyName("ref_text")]
+    public string RefText { get; set; } = "";
+
+    /// <summary>角色目录内的参考音频文件名（相对角色目录）。</summary>
+    [JsonPropertyName("reference_wav")]
+    public string ReferenceWav { get; set; } = "";
+
+    /// <summary>角色目录内固化的 prompt 文件名（相对角色目录）。</summary>
+    [JsonPropertyName("prompt_file")]
+    public string PromptFile { get; set; } = "";
+
+    /// <summary>候选音频文件名列表（相对角色目录的 candidates/）。</summary>
+    [JsonPropertyName("candidates")]
+    public List<string> Candidates { get; set; } = new();
+
+    /// <summary>来源：voice_design（设计生成）或 voice_clone（上传参考音频）。</summary>
+    [JsonPropertyName("source")]
+    public string Source { get; set; } = "voice_design";
+
+    [JsonPropertyName("sample_rate")]
+    public int SampleRate { get; set; } = 24000;
+
+    /// <summary>是否已固化 prompt（磁盘上实际存在 .qprompt，可跳过特征提取）。</summary>
+    [JsonIgnore]
+    public bool HasPrompt => HasPromptCache;
+
+    [JsonIgnore]
+    public bool HasReference => !string.IsNullOrWhiteSpace(ReferenceWav);
+
+    /// <summary>由 ListCharacters 扫描磁盘填充，避免元数据与实际文件不同步。</summary>
+    [JsonIgnore]
+    public bool HasPromptCache { get; set; }
 }
 
 /// <summary>模型目录与能力清单。</summary>

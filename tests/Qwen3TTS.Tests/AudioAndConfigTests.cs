@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Qwen3TTS.Core;
 using NUnit.Framework;
 
@@ -185,5 +186,53 @@ public sealed class AudioAndConfigTests
         Assert.That(BitConverter.ToUInt32(header, 4), Is.EqualTo(uint.MaxValue));
         Assert.That(BitConverter.ToUInt32(header, 40), Is.EqualTo(uint.MaxValue));
         Assert.That(BitConverter.ToInt32(header, 24), Is.EqualTo(24000));
+    }
+
+    [Test]
+    public void CharacterProfile_RoundTripsPromptMetadata()
+    {
+        var profile = new CharacterProfile
+        {
+            Name = "demo_narrator",
+            Instruct = "清亮女声",
+            Language = "Chinese",
+            RefText = "你好，今天想和你分享一个小小的发现。",
+            ReferenceWav = "reference.wav",
+            PromptFile = "prompt.qprompt",
+            Source = "voice_design",
+            Candidates = new List<string> { "01.wav", "02.wav" },
+            SampleRate = 24000,
+            CreatedAt = "2026-12-07 12:00:00",
+        };
+
+        string json = JsonSerializer.Serialize(profile);
+        Assert.That(json, Does.Contain("\"ref_text\""));
+        Assert.That(json, Does.Contain("\"prompt_file\":\"prompt.qprompt\""));
+        Assert.That(json, Does.Contain("\"reference_wav\":\"reference.wav\""));
+
+        CharacterProfile? restored = JsonSerializer.Deserialize<CharacterProfile>(json);
+        Assert.That(restored, Is.Not.Null);
+        Assert.That(restored!.RefText, Is.EqualTo(profile.RefText));
+        Assert.That(restored.PromptFile, Is.EqualTo("prompt.qprompt"));
+        Assert.That(restored.Candidates.Count, Is.EqualTo(2));
+        Assert.That(restored.HasPrompt, Is.False); // 未扫描磁盘前不应假装已固化
+        restored.HasPromptCache = true;
+        Assert.That(restored.HasPrompt, Is.True);
+    }
+
+    [Test]
+    public void BuildRequestJson_IncludesPromptFile()
+    {
+        string json = Qwen3TtsClient.BuildRequestJson(new SynthesisRequest
+        {
+            Text = "测试",
+            RefText = "参考文本",
+            IclMode = true,
+            PromptFile = @"D:\chars\demo\prompt.qprompt",
+        });
+
+        Assert.That(json, Does.Contain("\"prompt_file\""));
+        Assert.That(json, Does.Contain("prompt.qprompt"));
+        Assert.That(json, Does.Contain("\"icl_mode\":true"));
     }
 }

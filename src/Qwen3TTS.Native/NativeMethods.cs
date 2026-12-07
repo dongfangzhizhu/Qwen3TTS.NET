@@ -43,6 +43,16 @@ internal static partial class NativeMethods
         [MarshalAs(UnmanagedType.LPUTF8Str)] string requestJson,
         int chunkSize, int context, PcmChunkCallback cb, IntPtr userData);
 
+    /// <summary>从参考音频固化 ICL prompt 到 .qprompt 文件；返回 0 成功。</summary>
+    [LibraryImport(LibraryName, EntryPoint = "qtts_save_prompt",
+                   StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial int SavePrompt(IntPtr handle, string refAudio, string outPath);
+
+    /// <summary>读取 .qprompt 元信息，返回 JSON（需 FreeString 释放）。</summary>
+    [LibraryImport(LibraryName, EntryPoint = "qtts_prompt_info",
+                   StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial IntPtr PromptInfo(string promptPath);
+
     /// <summary>最近一次错误文本（需 FreeString 释放）。</summary>
     [LibraryImport(LibraryName, EntryPoint = "qtts_last_error")]
     internal static partial IntPtr LastError();

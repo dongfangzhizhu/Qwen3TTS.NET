@@ -3,6 +3,26 @@ using System.Runtime.InteropServices;
 
 namespace Qwen3TTS.Native;
 
+/// <summary>.qprompt 文件的元信息（native qtts_prompt_info）。</summary>
+public sealed class PromptInfo
+{
+    /// <summary>读取是否成功。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    /// <summary>固化的参考 codec 帧数。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("ref_frames")]
+    public int RefFrames { get; set; }
+
+    /// <summary>每组 codec token 数（固定 16）。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("code_groups")]
+    public int CodeGroups { get; set; }
+
+    /// <summary>x-vector 维度（通常 2048）。</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("xvec_dim")]
+    public int XvecDim { get; set; }
+}
+
 /// <summary>
 /// 纯 C/CUDA 引擎的托管包装。
 /// 负责定位 native 动态库、预加载 CUDA 运行时依赖、管理引擎句柄生命周期。
@@ -105,6 +125,27 @@ public sealed class NativeHost : IDisposable
                                                 context, nativeCb, IntPtr.Zero);
         GC.KeepAlive(nativeCb); // 回调委托必须在 native 调用期间保持存活
         return rc;
+    }
+
+    /// <summary>从参考音频固化 ICL prompt；返回 native 错误码。</summary>
+    public int SavePrompt(string refAudio, string outPath)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return NativeMethods.SavePrompt(_handle, refAudio, outPath);
+    }
+
+    /// <summary>读取 .qprompt 元信息（ref_frames / code_groups / xvec_dim）。</summary>
+    public static PromptInfo GetPromptInfo(string path)
+    {
+        EnsureLoaded();
+        IntPtr ptr = NativeMethods.PromptInfo(path);
+        if (ptr == IntPtr.Zero)
+        {
+            throw new InvalidOperationException($"读取 prompt 信息失败: {LastError()}");
+        }
+        string json = MarshalAndFree(ptr);
+        return System.Text.Json.JsonSerializer.Deserialize<PromptInfo>(json)
+               ?? throw new InvalidOperationException("prompt 信息无法解析: " + json);
     }
 
     /// <summary>最近一次 native 错误文本。</summary>

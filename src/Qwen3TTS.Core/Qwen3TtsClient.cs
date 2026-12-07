@@ -341,6 +341,10 @@ public sealed class Qwen3TtsClient : IDisposable
         {
             payload["icl_mode"] = true;
         }
+        if (!string.IsNullOrWhiteSpace(request.PromptFile))
+        {
+            payload["prompt_file"] = request.PromptFile;
+        }
         if (request.SubtalkerDoSample.HasValue)
         {
             payload["subtalker_dosample"] = request.SubtalkerDoSample.Value;
@@ -458,6 +462,25 @@ public sealed class Qwen3TtsClient : IDisposable
     }
 
     // ------------------------------------------------------------ 角色档案
+    /// <summary>角色目录名（过滤非法字符，避免路径穿越）。</summary>
+    private static string SafeCharacterName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name is "." or "..")
+        {
+            throw new ArgumentException("角色名不能为空，且不能为 . 或 ..", nameof(name));
+        }
+        string safe = string.Concat(name.Where(ch => !Path.GetInvalidFileNameChars().Contains(ch))
+                                           .Where(ch => ch != '/' && ch != '\\')).Trim();
+        if (safe.Length == 0)
+        {
+            throw new ArgumentException("角色名不含有效字符", nameof(name));
+        }
+        return safe;
+    }
+
+    /// <summary>新格式角色目录：characters/&lt;name&gt;/。</summary>
+    private string CharacterPath(string name) => Path.Combine(CharacterDir, SafeCharacterName(name));
+
     public IReadOnlyList<CharacterProfile> ListCharacters()
     {
         var list = new List<CharacterProfile>();
@@ -465,6 +488,30 @@ public sealed class Qwen3TtsClient : IDisposable
         {
             return list;
         }
+
+        // 新格式：每个角色一个目录，内含 character.json。
+        foreach (string dir in Directory.EnumerateDirectories(CharacterDir))
+        {
+            string meta = Path.Combine(dir, "character.json");
+            if (!File.Exists(meta)) continue;
+            try
+            {
+                CharacterProfile? profile = JsonSerializer.Deserialize<CharacterProfile>(
+                    File.ReadAllText(meta, Encoding.UTF8), JsonOptions);
+                if (profile is not null)
+                {
+                    // 固化状态由磁盘文件决定，避免元数据与实际不同步。
+                    profile.HasPromptCache = File.Exists(Path.Combine(dir, profile.PromptFile));
+                    list.Add(profile);
+                }
+            }
+            catch (JsonException)
+            {
+                // 跳过损坏的档案
+            }
+        }
+
+        // 兼容旧格式：characters/<name>.json（没有 prompt）。
         foreach (string file in Directory.EnumerateFiles(CharacterDir, "*.json"))
         {
             try
@@ -473,6 +520,7 @@ public sealed class Qwen3TtsClient : IDisposable
                     File.ReadAllText(file, Encoding.UTF8), JsonOptions);
                 if (profile is not null)
                 {
+                    profile.HasPromptCache = false;
                     list.Add(profile);
                 }
             }
@@ -484,34 +532,221 @@ public sealed class Qwen3TtsClient : IDisposable
         return list.OrderByDescending(c => c.CreatedAt).ToList();
     }
 
+    /// <summary>保存角色元数据到 characters/&lt;name&gt;/character.json。</summary>
     public CharacterProfile SaveCharacter(CharacterProfile profile)
     {
-        if (string.IsNullOrWhiteSpace(profile.Name))
-        {
-            throw new ArgumentException("角色名不能为空");
-        }
-        string safe = string.Concat(profile.Name.Where(ch => !Path.GetInvalidFileNameChars().Contains(ch))).Trim();
-        if (safe.Length == 0)
-        {
-            throw new ArgumentException("角色名不含有效字符");
-        }
+        string safe = SafeCharacterName(profile.Name);
         profile.Name = safe;
-        profile.CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-        string file = Path.Combine(CharacterDir, safe + ".json");
-        File.WriteAllText(file, JsonSerializer.Serialize(profile, new JsonSerializerOptions { WriteIndented = true }),
+        if (string.IsNullOrWhiteSpace(profile.CreatedAt))
+        {
+            profile.CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+        }
+        string dir = CharacterPath(safe);
+        Directory.CreateDirectory(dir);
+        string meta = Path.Combine(dir, "character.json");
+        File.WriteAllText(meta, JsonSerializer.Serialize(profile, new JsonSerializerOptions { WriteIndented = true }),
             Encoding.UTF8);
+        profile.HasPromptCache = File.Exists(Path.Combine(dir, profile.PromptFile));
         return profile;
+    }
+
+    /// <summary>
+    /// 用参考音频固化角色：复制参考音频到角色目录，提取 ICL prompt 并落盘。
+    /// 这是上游 Voice Design then Clone / Voice Clone 工作流的 .NET 对应实现。
+    /// </summary>
+    public async Task<CharacterProfile> SaveCharacterFromAudioAsync(
+        string name, string refAudio, string refText,
+        string? instruct = null, string language = "Chinese", string source = "voice_clone",
+        string? modelKey = null)
+    {
+        if (!File.Exists(refAudio))
+        {
+            throw new FileNotFoundException($"参考音频不存在: {refAudio}", refAudio);
+        }
+        if (string.IsNullOrWhiteSpace(refText))
+        {
+            throw new ArgumentException("refText 不能为空（ICL 固化必需）", nameof(refText));
+        }
+
+        string safe = SafeCharacterName(name);
+        string dir = CharacterPath(safe);
+        if (Directory.Exists(dir) && File.Exists(Path.Combine(dir, "character.json")))
+        {
+            throw new InvalidOperationException($"角色已存在: {safe}；换名字或先删除");
+        }
+        Directory.CreateDirectory(dir);
+
+        // 先切换到 Base 模型（固化需要 speaker_encoder + codec encoder）。
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            SwitchModelLocked("base");
+            string refPath = Path.Combine(dir, "reference.wav");
+            string promptName = "prompt.qprompt";
+            string promptPath = Path.Combine(dir, promptName);
+            int rc = _host.SavePrompt(refAudio, promptPath);
+            if (rc != 0)
+            {
+                throw new InvalidOperationException($"固化 prompt 失败 (rc={rc}): {NativeHost.LastError()}");
+            }
+
+            // 参考音频复制到角色目录。固化成功后才复制，避免半截档案。
+            File.Copy(refAudio, refPath, overwrite: true);
+            AudioInfo probe = DescribeWav(refPath);
+
+            var profile = new CharacterProfile
+            {
+                Name = safe,
+                Instruct = instruct ?? "",
+                Language = string.IsNullOrWhiteSpace(language) ? "Chinese" : language,
+                ModelKey = modelKey ?? "base",
+                RefText = refText,
+                ReferenceWav = "reference.wav",
+                PromptFile = promptName,
+                Source = source,
+                SampleRate = probe.SampleRate,
+                CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+            };
+            string meta = Path.Combine(dir, "character.json");
+            File.WriteAllText(meta,
+                JsonSerializer.Serialize(profile, new JsonSerializerOptions { WriteIndented = true }),
+                Encoding.UTF8);
+            profile.HasPromptCache = true;
+            return profile;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>替换 reference.wav 后重建 prompt.qprompt。</summary>
+    public async Task<CharacterProfile> RebuildCharacterPromptAsync(string name)
+    {
+        string dir = CharacterPath(name);
+        string meta = Path.Combine(dir, "character.json");
+        if (!File.Exists(meta))
+        {
+            throw new FileNotFoundException($"角色不存在: {name}");
+        }
+        CharacterProfile profile = JsonSerializer.Deserialize<CharacterProfile>(
+            File.ReadAllText(meta, Encoding.UTF8), JsonOptions)
+            ?? throw new InvalidDataException("角色档案损坏: " + meta);
+        if (string.IsNullOrWhiteSpace(profile.RefText))
+        {
+            throw new InvalidOperationException("角色缺少 refText，无法重建 prompt");
+        }
+        string refPath = Path.Combine(dir, profile.ReferenceWav);
+        if (!File.Exists(refPath))
+        {
+            throw new FileNotFoundException($"参考音频不存在: {refPath}", refPath);
+        }
+
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            SwitchModelLocked("base");
+            string promptName = string.IsNullOrWhiteSpace(profile.PromptFile) ? "prompt.qprompt" : profile.PromptFile;
+            int rc = _host.SavePrompt(refPath, Path.Combine(dir, promptName));
+            if (rc != 0)
+            {
+                throw new InvalidOperationException($"重建 prompt 失败 (rc={rc}): {NativeHost.LastError()}");
+            }
+            profile.PromptFile = promptName;
+            profile.HasPromptCache = true;
+            File.WriteAllText(meta,
+                JsonSerializer.Serialize(profile, new JsonSerializerOptions { WriteIndented = true }),
+                Encoding.UTF8);
+            return profile;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>用角色的固化 prompt 合成。没有 prompt 时退化为 ref_audio ICL 合成。</summary>
+    public async Task<AudioInfo> SynthesizeWithCharacterAsync(
+        string name, string text, CancellationToken cancellationToken = default)
+    {
+        string dir = CharacterPath(name);
+        string meta = Path.Combine(dir, "character.json");
+        if (!File.Exists(meta))
+        {
+            throw new FileNotFoundException($"角色不存在: {name}");
+        }
+        CharacterProfile profile = JsonSerializer.Deserialize<CharacterProfile>(
+            File.ReadAllText(meta, Encoding.UTF8), JsonOptions)
+            ?? throw new InvalidDataException("角色档案损坏: " + meta);
+
+        string? promptPath = null;
+        string? refPath = null;
+        if (HasPromptOnDisk(dir, profile))
+        {
+            promptPath = Path.Combine(dir, profile.PromptFile);
+        }
+        else if (!string.IsNullOrWhiteSpace(profile.ReferenceWav))
+        {
+            refPath = Path.Combine(dir, profile.ReferenceWav);
+            if (!File.Exists(refPath)) refPath = null;
+        }
+        if (promptPath is null && refPath is null)
+        {
+            throw new InvalidOperationException($"角色 {name} 既没有固化 prompt 也没有参考音频");
+        }
+
+        var request = new SynthesisRequest
+        {
+            Text = text,
+            Language = profile.Language,
+            Instruct = profile.Instruct,
+            RefText = profile.RefText,
+            RefAudio = refPath,
+            IclMode = true,
+        };
+        if (promptPath is not null)
+        {
+            request.PromptFile = promptPath;
+        }
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            SwitchModelLocked("base");
+            string path = Path.Combine(AudioDir,
+                $"{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.wav");
+            string json = BuildRequestJson(request);
+            int rc = _host.Synthesize(json, path);
+            if (rc != 0)
+            {
+                throw new InvalidOperationException($"角色合成失败 (rc={rc}): {NativeHost.LastError()}");
+            }
+            return DescribeWav(path);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private static bool HasPromptOnDisk(string dir, CharacterProfile profile)
+    {
+        return !string.IsNullOrWhiteSpace(profile.PromptFile)
+               && File.Exists(Path.Combine(dir, profile.PromptFile));
     }
 
     public bool DeleteCharacter(string name)
     {
-        string safe = string.Concat(name.Where(ch => !Path.GetInvalidFileNameChars().Contains(ch))).Trim();
-        string file = Path.Combine(CharacterDir, safe + ".json");
-        if (!File.Exists(file))
+        string dir = CharacterPath(name);
+        if (Directory.Exists(dir))
         {
-            return false;
+            Directory.Delete(dir, recursive: true);
+            return true;
         }
-        File.Delete(file);
+        // 兼容旧格式
+        string legacy = Path.Combine(CharacterDir, SafeCharacterName(name) + ".json");
+        if (!File.Exists(legacy)) return false;
+        File.Delete(legacy);
         return true;
     }
 
