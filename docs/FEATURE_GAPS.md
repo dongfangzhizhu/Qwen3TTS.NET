@@ -47,7 +47,16 @@
 | 出错只知道 `EIO`，不知道哪个文件、为什么打不开 | native 层只把状态码拼进 `qtts_last_error`；细节（路径 + 系统错误码）只打到 stderr | 新增 `qtts_pipeline_last_error()`，`qtts_native.c` 改由 `set_generate_error()` 组装 `generation failed: EIO (<路径>: cannot open ... (errno=2, Win32 error 3))`；`.qprompt` 写入增加 `fflush` + 短写/`ferror` 检查；.NET 在 `SavePrompt` 返回 0 后二次校验目标文件存在，防止"假成功" |
 | 保存的角色无法删除 / 删除无反馈 | `DeleteCharacter` 目录分支删除后不再处理同名旧扁平 json；`DELETE /api/characters/{name}` 返回 `deleted=false` 而不报错；前端 `api()` 抛异常未捕获 | `DeleteCharacter` 同时清理目录与旧扁平 json、空名抛 `ArgumentException`；Web 端角色不存在时抛 `FileNotFoundException`；前端两处删除入口加 try/catch + 状态提示，新增①音色设计「删除同名角色」按钮；CLI 新增 `character --delete` |
 
-验证：`qtts_path_test` 14/14（中文+空格+全角括号路径下 `.qprompt` / WAV 落盘与读回、错误串含路径）、`qtts_prompt_test` bit-exact 零差异、`qtts_repeat_test` 同 handle 三次哈希一致、Web 端到端（中文角色名 `二十五岁女性`：设计 37.4 s → 保存 `has_prompt=true` 且文件正确落在角色目录 → 复用 **2.31 s** `frames=66` 未截断 → 删除 `deleted=true` 目录消失 → 重复删除返回「角色不存在」）、CLI（中文角色名 + 中文输出目录：固化 → `speak` 6.64 s `frames=82` → `--delete` → 再删报错）、仅剩 `reference.wav` 时回退 ICL 正常出声、损坏 prompt 时错误串含完整路径与原因、`dotnet test` 32/32。
+验证：`qtts_path_test` 13/13（中文+空格+全角括号路径下 `.qprompt` / WAV 落盘与读回、错误串含路径）、`qtts_prompt_test` bit-exact 零差异、`qtts_repeat_test` 同 handle 三次哈希一致、Web 端到端（中文角色名 `二十五岁女性`：设计 37.4 s → 保存 `has_prompt=true` 且文件正确落在角色目录 → 复用 **2.31 s** `frames=66` 未截断 → 删除 `deleted=true` 目录消失 → 重复删除返回「角色不存在」）、CLI（中文角色名 + 中文输出目录：固化 → `speak` 6.64 s `frames=82` → `--delete` → 再删报错）、仅剩 `reference.wav` 时回退 ICL 正常出声、损坏 prompt 时错误串含完整路径与原因、`dotnet test` 32/32。
+
+
+## 构建可移植性修复（2026-12-07 第四轮）
+
+| 现象 | 根因 | 修复 |
+|---|---|---|
+| `release` 流水线的 `native (ubuntu-latest)` 连续 3 次失败，annotation 只有一句 `Process completed with exit code 2`，`publish` 被跳过，0.2.0 发不出去 | ① `qtts_pipeline.c` 里 `qtts_bpe_encode` 的 `extern` 只写在 `if (prompt_file)` 块内，ICL 分支（第 729 行）落到了声明作用域外 → 隐式声明；**GCC 14 起 `-Wimplicit-function-declaration` 默认是 error**，而 MSVC 与 WSL 的 GCC 12 只是 warning，所以本地一直是绿的。② `ubuntu-latest` 已换成 **Ubuntu 26.04 / GCC 15**。③ 上一轮加的"失败时把日志打进 annotation"根本没执行到：GitHub 的 bash 默认 `-e -o pipefail`，构建一失败就中止，诊断代码永远走不到 | 新增 `engine/src/qtts_tokenizer.h` 集中声明，删掉 3 处块作用域 `extern`；`native/CMakeLists.txt` 对 C 源显式加 `-Werror=implicit-function-declaration/-implicit-int/-int-conversion/-incompatible-pointer-types`（用 `$<COMPILE_LANGUAGE:C>` 生成表达式，避免污染 nvcc）；CI 的 Linux 构建步骤改 `set +e` 自行判 rc，失败时打两条单行 annotation（错误行 + 日志尾部，规避每级 10 条上限）；新增 `Ensure CMake >= 4.5 (Linux)` 兜底（镜像若回退，CUDA 13.3 会和 Windows 的 3.31 一样识别失败） |
+
+验证：`scripts/check-strict-c.sh`（按 GCC 14+ 严格度检查 25 个 C 源，语法级、不需 GPU）全绿；WSL 全量重建 0 error，`libQwen3TTSNative.so` 仍为 1,367,376 字节；`qtts_path_test` 13/13 PASS（顺带把 `qtts_path_mkdir(dir) == 0 || 1` 这个恒真断言改成"建目录后真的能打开一个探针文件"）。
 
 
 ## 清单
