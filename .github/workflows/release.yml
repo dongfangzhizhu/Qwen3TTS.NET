@@ -213,8 +213,45 @@ jobs:
           user: ${{ secrets.NUGET_USER || 'wenlee' }}
 
       - name: Push to nuget.org
-        run: >
-          dotnet nuget push nupkg/*.nupkg
-          --api-key ${{ steps.nuget_login.outputs.NUGET_API_KEY }}
-          --source https://api.nuget.org/v3/index.json
-          --skip-duplicate
+        env:
+          NUGET_API_KEY: ${{ steps.nuget_login.outputs.NUGET_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::group::packages to push"
+          ls -l nupkg/
+          echo "::endgroup::"
+          if [ -z "$NUGET_API_KEY" ]; then
+            echo "::error::NuGet/login 未返回临时 API Key"
+            exit 1
+          fi
+          # 不用 --skip-duplicate：它会把「包已存在」也当成成功，
+          # 上一轮就是 push 报成功但 nuget.org 上查不到包。
+          set +e
+          dotnet nuget push nupkg/*.nupkg \
+            --api-key "$NUGET_API_KEY" \
+            --source https://api.nuget.org/v3/index.json 2>&1 | tee push.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::dotnet nuget push failed (exit $rc): $(tail -n 3 push.log | tr '\n' ' ')"
+            exit "$rc"
+          fi
+
+      # Push 成功不等于包可见：必须真的从 nuget.org 查到才算发布完成。
+      - name: Verify published package on nuget.org
+        shell: bash
+        run: |
+          set -euo pipefail
+          V="${{ steps.ver.outputs.version }}"
+          URL="https://api.nuget.org/v3-flatcontainer/qwen3tts/index.json"
+          for i in $(seq 1 20); do
+            if curl -fsS "$URL" 2>/dev/null | grep -q "\"$V\""; then
+              echo "package Qwen3TTS $V is visible on nuget.org"
+              exit 0
+            fi
+            echo "waiting for nuget.org index ($i/20)..."
+            sleep 15
+          done
+          echo "::error::Qwen3TTS $V not visible on nuget.org after push; check the Push step output"
+          exit 1
