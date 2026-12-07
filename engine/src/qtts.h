@@ -199,6 +199,7 @@ typedef struct {
     int icl_mode;           /* 1 = ICL ref_code 提示；0 = x-vector 克隆 */
     const char* instruct;
     const char* speaker;
+    const char* prompt_file; /* 固化的 ICL prompt（.qprompt）；非空时跳过 ref_audio 提取 */
     float temperature;
     int top_k;
     float top_p;
@@ -242,6 +243,11 @@ qtts_status_t qtts_generate_voice_design(qtts_model_t* model,
                                          const qtts_generate_request_t* req,
                                          qtts_audio_t* out);
 void qtts_audio_free(qtts_audio_t* audio);
+
+/* 从参考音频提取 ICL prompt（x-vector + ref_code）并固化为 .qprompt 文件。
+ * 供角色档案使用：后续合成直接加载该文件，无需重新跑 codec/speaker encoder。 */
+qtts_status_t qtts_capture_prompt(qtts_model_t* model, qtts_gpu_t* gpu,
+                                  const char* ref_audio_path, const char* out_path);
 
 /* WAV encoding (host side, 16-bit PCM). */
 qtts_status_t qtts_write_wav(const char* path, const qtts_audio_t* audio);

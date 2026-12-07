@@ -1,6 +1,7 @@
 /* Qwen3TTS native C ABI -- thin wrapper over engine/. */
 #include "qtts_native.h"
 #include "qtts.h"
+#include "qtts_prompt.h"
 #include "qtts_vocoder.h"
 
 #include "../src/cJSON.h"
@@ -229,6 +230,7 @@ static qtts_status_t parse_request(cJSON* root, qtts_generate_request_t* req)
     req->icl_mode = (n && cJSON_IsBool(n) && cJSON_IsTrue(n)) ? 1 : 0;
     GET_STR(instruct, "instruct");
     GET_STR(speaker, "speaker");
+    GET_STR(prompt_file, "prompt_file");
     GET_NUM(temperature, "temperature", 0.9f);
     n = cJSON_GetObjectItemCaseSensitive(root, "top_k");
     req->top_k = (n && cJSON_IsNumber(n)) ? (int)n->valuedouble : 50;
@@ -346,6 +348,41 @@ int qtts_synthesize_stream(QttsHandle* handle, const char* request_json,
                  qtts_status_name(st));
     }
     return st;
+}
+
+int qtts_save_prompt(QttsHandle* handle, const char* ref_audio,
+                     const char* out_prompt_path)
+{
+    if (!handle || !ref_audio || !*ref_audio || !out_prompt_path || !*out_prompt_path) {
+        set_error("save_prompt requires handle, ref_audio and out_prompt_path");
+        return QTTS_E_INVALID_ARG;
+    }
+    set_error("");
+    qtts_status_t st = qtts_capture_prompt(handle->model, handle->gpu,
+                                           ref_audio, out_prompt_path);
+    if (st != QTTS_OK) {
+        snprintf(g_last_error, sizeof(g_last_error), "prompt capture failed: %s (%s)",
+                 qtts_status_name(st), qtts_prompt_last_error());
+    }
+    return st;
+}
+
+const char* qtts_prompt_info(const char* prompt_path)
+{
+    set_error("");
+    qtts_prompt_t p;
+    qtts_status_t st = qtts_prompt_load(prompt_path, &p);
+    if (st != QTTS_OK) {
+        snprintf(g_last_error, sizeof(g_last_error), "prompt info failed: %s (%s)",
+                 qtts_status_name(st), qtts_prompt_last_error());
+        return NULL;
+    }
+    char buf[256];
+    snprintf(buf, sizeof(buf),
+             "{\"ok\":true,\"ref_frames\":%d,\"code_groups\":%d,\"xvec_dim\":%d}",
+             p.n_ref_frames, p.n_code_groups, p.xvec_dim);
+    qtts_prompt_free(&p);
+    return dup_string(buf);
 }
 
 const char* qtts_last_error(void)

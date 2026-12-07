@@ -45,7 +45,9 @@ QTTS_API const char* qtts_doctor(QttsHandle* handle);
  *     icl_mode (bool): true 时在 ref_audio + ref_text 上启用 ICL ref_code
  *                      音色复刻（需 base 模型含 speech_tokenizer encoder）；
  *                      false（默认）为 x-vector 克隆
- *   ref_text 在 icl_mode=true 时必填。
+ *   prompt_file: path to a固化 .qprompt (角色档案)；非空时跳过 ref_audio 提取，
+ *                ref_text 仍必填（ICL 文本段在合成时分词）
+ *   ref_text 在 icl_mode=true 或 prompt_file 非空时必填。
  *   out_wav_path: absolute path for the 16-bit PCM WAV file to write
  * Returns 0 on success, non-zero error code on failure. */
 QTTS_API int qtts_synthesize(QttsHandle* handle,
@@ -67,6 +69,17 @@ QTTS_API int qtts_synthesize_stream(QttsHandle* handle,
                                     const char* request_json,
                                     int chunk_size, int context,
                                     qtts_native_pcm_cb cb, void* user_data);
+
+/* Capture an ICL prompt (x-vector + ref_code) from a reference WAV and persist it
+ * as a native .qprompt file for character reuse. ref_audio: absolute WAV path;
+ * out_prompt_path: destination .qprompt path (parent dirs created automatically).
+ * Returns 0 on success. */
+QTTS_API int qtts_save_prompt(QttsHandle* handle, const char* ref_audio,
+                              const char* out_prompt_path);
+
+/* Inspect a .qprompt file without a model. Returns JSON with ref_frames,
+ * code_groups, xvec_dim; must be freed with qtts_free_string(). */
+QTTS_API const char* qtts_prompt_info(const char* prompt_path);
 
 /* Last error text (thread-local). Returns a string to free with qtts_free_string(). */
 QTTS_API const char* qtts_last_error(void);

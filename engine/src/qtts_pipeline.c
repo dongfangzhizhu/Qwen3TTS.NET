@@ -11,6 +11,7 @@
 #include "qtts.h"
 #include "qtts_codec_encoder.h"
 #include "qtts_decode.h"
+#include "qtts_prompt.h"
 #include "qtts_speaker.h"
 #include "qtts_vocoder.h"
 
@@ -581,6 +582,33 @@ static qtts_status_t extract_speaker_embed(qtts_model_t* model, qtts_gpu_t* gpu,
     return QTTS_OK;
 }
 
+/* 从参考音频提取 ICL prompt 并固化为 .qprompt（角色档案使用）。
+ * 与 qtts_generate_clone 的 ICL 路径共用同一组提取器，保证音色一致。 */
+qtts_status_t qtts_capture_prompt(qtts_model_t* model, qtts_gpu_t* gpu,
+                                  const char* ref_audio_path, const char* out_path)
+{
+    if (!model || !gpu || !ref_audio_path || !out_path) return QTTS_E_INVALID_ARG;
+    const qtts_model_cfg_t* cfg = qtts_model_config(model);
+    const int dim = cfg->speaker_enc_dim > 0 ? cfg->speaker_enc_dim : 2048;
+    if (dim > 4096) return QTTS_E_MODEL;
+
+    float xvec[4096];
+    qtts_status_t st = extract_speaker_embed(model, gpu, ref_audio_path, xvec, dim);
+    if (st != QTTS_OK) return st;
+
+    int* codes = NULL;
+    int frames = 0;
+    st = encode_ref_codes(model, gpu, ref_audio_path, &codes, &frames);
+    if (st != QTTS_OK) return st;
+
+    st = qtts_prompt_save(out_path, codes, frames, QTTS_CODEC_NQ, xvec, dim);
+    free(codes);
+    if (st != QTTS_OK) {
+        fprintf(stderr, "[qtts_pipeline] 固化 prompt 失败: %s\n", qtts_prompt_last_error());
+    }
+    return st;
+}
+
 qtts_status_t qtts_generate_clone(qtts_model_t* model, qtts_vocoder_t* voc,
                                   qtts_gpu_t* gpu,
                                   const qtts_generate_request_t* req,
@@ -588,6 +616,36 @@ qtts_status_t qtts_generate_clone(qtts_model_t* model, qtts_vocoder_t* voc,
 {
     if (!model || !voc || !gpu || !req || !out) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
+
+    /* 固化 prompt 路径：直接加载 ref_code + x-vector，跳过 codec/speaker encoder。
+     * ref_text 仍必填（ICL prompt 的文本段由它在合成时分词）。 */
+    if (req->prompt_file && req->prompt_file[0]) {
+        if (!req->ref_text || !req->ref_text[0]) {
+            fprintf(stderr, "[qtts_pipeline] 固化 prompt 模式必须提供 ref_text\n");
+            return QTTS_E_INVALID_ARG;
+        }
+        qtts_prompt_t prompt;
+        qtts_status_t ps = qtts_prompt_load(req->prompt_file, &prompt);
+        if (ps != QTTS_OK) {
+            fprintf(stderr, "[qtts_pipeline] 加载 prompt 失败 (%s): %s\n",
+                    req->prompt_file, qtts_prompt_last_error());
+            return ps;
+        }
+        int* ref_ids = (int*)malloc(768 * sizeof(int));
+        if (!ref_ids) { qtts_prompt_free(&prompt); return QTTS_E_OOM; }
+        extern int qtts_bpe_encode(const char* utf8, int* out, int cap);
+        int n_ref_ids = qtts_bpe_encode(req->ref_text, ref_ids, 768);
+        if (n_ref_ids <= 0) {
+            free(ref_ids); qtts_prompt_free(&prompt);
+            return QTTS_E_INVALID_ARG;
+        }
+        qtts_status_t gs = generate_base(model, voc, gpu, req, prompt.xvec,
+                                         prompt.codes, prompt.n_ref_frames,
+                                         ref_ids, n_ref_ids, out);
+        free(ref_ids);
+        qtts_prompt_free(&prompt);
+        return gs;
+    }
 
     /* 没有参考音频时退化为 Base 纯文本合成（与上游 x_vector 缺失行为一致） */
     if (!req->ref_audio_path || !req->ref_audio_path[0]) {
@@ -620,7 +678,6 @@ qtts_status_t qtts_generate_clone(qtts_model_t* model, qtts_vocoder_t* voc,
 
         ref_ids = (int*)malloc(768 * sizeof(int));
         if (!ref_ids) { free(ref_codes); return QTTS_E_OOM; }
-        extern int qtts_bpe_encode(const char* utf8, int* out, int cap);
         n_ref_ids = qtts_bpe_encode(req->ref_text, ref_ids, 768);
         if (n_ref_ids <= 0) {
             free(ref_ids); free(ref_codes);
