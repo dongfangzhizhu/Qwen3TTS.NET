@@ -120,14 +120,20 @@ create 1.66s   synthesize wall=1.629s   dur=6.240s   RTF=0.261
 | 输出 WAV | `--output` | ✅ | 24 kHz / mono / 16-bit |
 | 多候选音色设计 | Studio WebUI 候选 1–5 | ✅ `/api/design/candidates` | 前端可试听并选用后再固化为角色 |
 | 按行批量合成 | Studio 每句一个 WAV | ✅ `/api/tts/batch`、`/api/reuse/speak/batch`、CLI | |
+| 角色 prompt 固化与复用 | Studio `characters.py`（`prompt.pt`） | ✅ native `.qprompt`（ref_code + x-vector）；`characters/<name>/character.json`；CLI `character`/`speak`、Web `/api/characters/create` 与 `/api/reuse/speak` | |
 
-一句话结论：**custom / design / clone（x-vector 与 ICL 两条路线）与 streaming 均已迁移完成。**
+一句话结论：**custom / design / clone（x-vector 与 ICL 两条路线）、streaming 与角色固化均已迁移完成。**
 
 流式合成在 codec 帧生成过程中即吐出 PCM：CLI 用 `--streaming [--chunk-size 8] [--context 25]`，
 HTTP 用 `POST /api/tts/stream`（chunked `audio/wav`，RIFF 长度填 `0xFFFFFFFF` 以支持边下边播）。
 .NET 门面通过 `SynthesizeStreamAsync` 暴露 `IAsyncEnumerable<AudioChunk>`。
 分块声码器输出与 Python 参考逐元素对拍通过（7 块 / 94,080 样本，maxdiff 4.2e-4）；
 native 增量吐出与已验证的分块解码器逐样本完全一致。
+
+角色固化把 ICL prompt（ref_code + x-vector）保存为 native 小端 `.qprompt`（对应上游 `prompt.pt`）。
+`characters/<名称>/` 下含 `character.json`、`reference.wav`、`prompt.qprompt`；合成时直接加载 prompt，
+跳过 codec/speaker encoder。native 测试确认固化 prompt 与直接用参考音频编码产出的音频逐字节一致（零差异）。
+旧的扁平 `characters/<名称>.json` 仍可读取。
 
 ---
 

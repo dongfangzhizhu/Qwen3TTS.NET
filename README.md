@@ -123,8 +123,9 @@ Judged against the reference CLI (`build_parser()` in `faster_qwen3_tts/cli.py`)
 | WAV output | `--output` | Yes | 24 kHz / mono / 16-bit |
 | Multiple voice-design candidates | Studio WebUI (1-5) | Yes | `/api/design/candidates`, audition before saving |
 | Per-line batch synthesis | Studio WebUI | Yes | `/api/tts/batch`, `/api/reuse/speak/batch`, CLI |
+| Character prompt persistence | Studio `characters.py` (`prompt.pt`) | Yes | native `.qprompt` (ref_code + x-vector); `characters/<name>/character.json`; CLI `character`/`speak`, Web `/api/characters/create` & `/api/reuse/speak` |
 
-In short: **custom, design, clone (both x-vector and ICL) and streaming are complete.**
+In short: **custom, design, clone (both x-vector and ICL), streaming and character persistence are complete.**
 
 Streaming emits PCM chunks while codec frames are still being generated:
 `--streaming [--chunk-size 8] [--context 25]` in the CLI, or `POST /api/tts/stream`
@@ -133,6 +134,13 @@ Streaming emits PCM chunks while codec frames are still being generated:
 Chunked vocoder output was verified element-wise against the Python reference
 (7 chunks / 94,080 samples, maxdiff 4.2e-4); native incremental emission is
 bit-exact against the verified chunk decoder.
+
+Characters persist the ICL prompt as a native little-endian `.qprompt` (ref_code +
+x-vector), the equivalent of upstream `prompt.pt`. `characters/<name>/` holds
+`character.json`, `reference.wav` and `prompt.qprompt`; synthesis loads the prompt
+directly and skips the codec/speaker encoders. Native tests confirm固化 prompt and
+direct reference-audio encoding produce bit-identical audio (0 differing bytes).
+Legacy flat `characters/<name>.json` profiles remain readable.
 
 ---
 

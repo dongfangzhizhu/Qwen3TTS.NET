@@ -26,9 +26,9 @@
 | 11 | CLI / stdin serve | ✅ 已实现 | `c90b76b` |
 | 12 | 按行批量输出 | ✅ 已实现 | `1b8d28a` |
 | 17 | `max_new_tokens` 默认值 | ✅ 已实现 | `1072e35` |
-| 10 | 角色 prompt 固化 | 🔶 候选试听与角色选用已通；ICL 引擎能力已就绪，prompt 的二进制持久化仍未做 | `e54e244` |
+| 10 | 角色 prompt 固化 | ✅ 已实现：.qprompt 二进制（ref_code + x-vector）+ 目录化角色档案，CLI/Web 固化与复用全链路，与直编音色逐样本一致 | `f8fe77e` `e8a1175` `beb5827` |
 
-剩余优先项：#10 角色 prompt 持久化；#3 CPU 后端仍不建议投入。ICL 与 #2 streaming（分块声码器 + C ABI/.NET/Web 流式接口）均已全部完成。
+剩余优先项：#3 CPU 后端仍不建议投入。ICL、#2 streaming、#10 角色 prompt 持久化均已全部完成。
 
 ## 清单
 
@@ -43,7 +43,7 @@
 | 7 | 批量合成（多文本 / 多说话人） | `generate_voice_*` 接受 `List[str]` | 单条请求、引擎串行 | **中–高** | 真批量需 padding mask、batch KV cache、CUDA graph 按 batch 重捕获；仅在 .NET 层循环调用是「低」成本但不节省推理时间。建议先做应用层循环。 |
 | 8 | 逐步喂文本（模拟 streaming 文本输入） | `--no-non-streaming-mode` | 固定整段 prefill，逐帧补 `tts_pad` | **中** | 上游文档明确这只是模拟流式文本输入，并非真流式；需在 `trailing_text_hiddens` 上按步替换 pad，收益有限。 |
 | 9 | 多候选音色设计 + 试听挑选 | Studio WebUI `①音色设计` 候选数 1–5 | 每次只生成 1 条 | **低–中** | VoiceDesign 推理已通；只需不同 seed / temperature / top_p 循环生成、落盘候选、前端选择。 |
-| 10 | 角色 prompt 固化与复用（Voice Design then Clone） | Studio `characters.py`：`prompt.pt` + `reference.wav` + 候选目录 | `.NET` 角色档案仅保存 instruct JSON，无参考音频/prompt | **中（依赖 #1 则为高）** | 若只固化 x-vector，可直接把 2048 维向量与参考音频写进角色目录并复用；完整对齐上游需要 ICL prompt 的二进制持久化与重建。 |
+| 10 | 角色 prompt 固化与复用（Voice Design then Clone） | Studio `characters.py`：`prompt.pt` + `reference.wav` + 候选目录 | ✅ 已实现（见实现状态表） | **中（依赖 #1 则为高）** | 已实现：native `.qprompt` 格式（ref_code + x-vector，小端二进制，对应上游 `prompt.pt`），`qtts_save_prompt` 从参考音频提取；角色目录 `characters/<name>/{character.json,reference.wav,prompt.qprompt}`；合成时 `prompt_file` 跳过 codec/speaker encoder；CLI `character`/`speak`，Web `/api/characters/create`、`{name}/rebuild`、`/api/reuse/speak` 走固化 prompt；native 测试验证固化与直编音色 bit-exact（841004 字节零差异）。旧扁平 `characters/<name>.json` 仍可读。 |
 | 11 | CLI 工具 | Studio `cli.py`、参考 `serve`（stdin 协议） | 仅 WebUI + NuGet smoke sample | **低** | 新建一个 `dotnet` 控制台项目复用 `Qwen3TtsClient`，实现 `list/design/clone/tts/serve`；serve 用 stdin JSON 行协议。 |
 | 12 | 长文本按行批量输出 | Studio WebUI「每行一句」 | WebUI 单次单条文本 | **低** | 在 WebUI/API 层按行拆分并逐句调用，返回多个音频 URL；无需改 native。 |
 | 13 | 非 WAV 参考音频输入（MP3/FLAC/m4a） | 上游通过 torchaudio/ffmpeg 解码 | `qtts_wav_read` 仅支持 WAV（PCM 8/16/24/32 + float32/64） | **中** | native 侧引入 libav 会破坏「无第三方运行依赖」的设计；建议在 .NET 上传阶段转码为 WAV 再交给引擎，需处理转码组件分发。 |
@@ -56,7 +56,7 @@
 ## 建议顺序（性价比优先）
 
 1. **第一批（低风险、立即可做）**：#17、#5、#6、#4、#9、#12、#11 —— 全部不触碰推理内核，改动集中且可快速验证。
-2. **第二批（产品体验）**：#14、#10（x-vector 版）、#13 —— 需要 WebUI / API / 分发层面的设计。
+2. **第二批（产品体验）**：#10 已实现；#14、#13 仍待推进 —— 需要 WebUI / API / 分发层面的设计。
 3. **第三批（核心能力，投入大）**：#1 ICL 与 #2 streaming 均已完成；streaming 按 golden 导出 → 分块声码器 → C ABI 回调 → .NET/Web/CLI 四步提交，每步均有对拍或测试。
 4. **不建议投入**：#3 CPU 后端；#15 多模型常驻在当前冷启动已可接受的情况下收益有限。
 5. **工程补强**：#16 可与第一批并行，先把已有 golden 数据固化为回归测试。
