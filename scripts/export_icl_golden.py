@@ -22,6 +22,10 @@ import numpy as np
 import soundfile as sf
 import torch
 import torchaudio.functional as AF
+
+# native kernel 全程 FP32；golden 必须关闭 TF32 才能逐层对拍。
+torch.backends.cudnn.allow_tf32 = False
+torch.backends.cuda.matmul.allow_tf32 = False
 from safetensors.torch import load_file
 from transformers import MimiConfig, MimiModel
 
@@ -98,21 +102,47 @@ def encode_with_traces(model: MimiModel, audio: np.ndarray, sr: int, device: tor
     if sr != model.config.sampling_rate:
         raise RuntimeError(f"参考音频采样率 {sr} 与 tokenizer {model.config.sampling_rate} 不一致")
 
+    def numpy(name: str, t: torch.Tensor) -> np.ndarray:
+        print(f"  {name:22s} shape={tuple(t.shape)} dtype={t.dtype}")
+        return t.detach().float().cpu().numpy()
+
     x = torch.from_numpy(audio).to(device).unsqueeze(0).unsqueeze(1)
-    encoder_hidden = model.encoder(x, padding_cache=None)
+    h = x
+    traces: dict[str, np.ndarray] = {}
+    tensors: dict[str, torch.Tensor] = {}
+    for i, layer in enumerate(model.encoder.layers):
+        if hasattr(layer, "forward") and "padding_cache" in layer.forward.__code__.co_varnames:
+            h = layer(h, padding_cache=None)
+        else:
+            h = layer(h)
+        tensors[f"stage{i}"] = h
+        traces[f"stage{i}"] = numpy(f"stage{i}", h)
+    encoder_hidden = h
+
+    # 第一层 ResNet 的分步 trace，用于定位 native 卷积/激活差异。
+    blk = model.encoder.layers[1].block
+    a = blk[0](tensors["stage0"])
+    traces["res1_in"] = numpy("res1_in", a)
+    b = blk[1](a, padding_cache=None)
+    traces["res1_c1"] = numpy("res1_c1", b)
+    c = blk[2](b)
+    traces["res1_c1e"] = numpy("res1_c1e", c)
+    d = blk[3](c, padding_cache=None)
+    traces["res1_c2"] = numpy("res1_c2", d)
+
     tf_out = model.encoder_transformer(
         encoder_hidden.transpose(1, 2), past_key_values=None, return_dict=True
     )
     transformer_hidden = tf_out[0].transpose(1, 2)
     downsample_hidden = model.downsample(transformer_hidden, padding_cache=None)
+    sem_proj = model.quantizer.semantic_residual_vector_quantizer.input_proj(downsample_hidden)
+    ac_proj = model.quantizer.acoustic_residual_vector_quantizer.input_proj(downsample_hidden)
+    traces["sem_proj"] = numpy("sem_proj", sem_proj)
+    traces["ac_proj"] = numpy("ac_proj", ac_proj)
     codes_bqt = model.quantizer.encode(downsample_hidden, num_quantizers=16).transpose(0, 1)
     codes = codes_bqt[0].transpose(0, 1).contiguous()  # [T, Q]
 
-    def numpy(name: str, t: torch.Tensor) -> np.ndarray:
-        print(f"  {name:22s} shape={tuple(t.shape)} dtype={t.dtype}")
-        return t.detach().float().cpu().numpy()
-
-    return {
+    out = {
         "audio": audio,
         "sample_rate": np.int64(sr),
         "encoder_hidden": numpy("encoder_hidden", encoder_hidden),
@@ -128,6 +158,19 @@ def encode_with_traces(model: MimiModel, audio: np.ndarray, sr: int, device: tor
             model.quantizer.acoustic_residual_vector_quantizer.layers[0].codebook.embed,
         ),
     }
+    out.update(traces)
+    return out
+
+
+def write_bin(path: Path, arr: np.ndarray) -> None:
+    """写完整体形状头，供 native C 测试直接读取对拍。"""
+    arr = np.ascontiguousarray(arr)
+    dtype = np.int32 if arr.dtype.kind in "iu" else np.float32
+    arr = arr.astype(dtype, copy=False)
+    with path.open("wb") as f:
+        f.write(np.asarray([arr.ndim], dtype=np.int32).tobytes())
+        f.write(np.asarray(arr.shape, dtype=np.int32).tobytes())
+        f.write(arr.tobytes())
 
 
 def main() -> int:
@@ -159,6 +202,20 @@ def main() -> int:
 
     out_path = out_dir / "codec_encoder.npz"
     np.savez_compressed(out_path, **traces)
+    for i in range(15):
+        write_bin(out_dir / f"stage{i}.bin", traces[f"stage{i}"][0])
+    for key in ("res1_in", "res1_c1", "res1_c1e", "res1_c2"):
+        write_bin(out_dir / f"{key}.bin", traces[key][0])
+    write_bin(out_dir / "encoder_hidden.bin", traces["encoder_hidden"][0])
+    write_bin(out_dir / "transformer_hidden.bin", traces["transformer_hidden"][0].T)
+    write_bin(out_dir / "downsample_input.bin", traces["transformer_hidden"][0].T)
+    write_bin(out_dir / "downsample_hidden.bin", traces["downsample_hidden"][0])
+    write_bin(out_dir / "sem_proj.bin", traces["sem_proj"][0])
+    write_bin(out_dir / "sem_codebook.bin", traces["codebook_semantic"])
+    write_bin(out_dir / "ac_codebook.bin", traces["codebook_acoustic_0"])
+    write_bin(out_dir / "ac_proj.bin", traces["ac_proj"][0])
+    write_bin(out_dir / "codes.bin", traces["codes"].astype(np.int32))
+    sf.write(out_dir / "ref_24000.wav", audio, 24000, subtype="FLOAT")
     meta = {
         "model_dir": str(model_dir),
         "ref_wav": str(ref_wav),

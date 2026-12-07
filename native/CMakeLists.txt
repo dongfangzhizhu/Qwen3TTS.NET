@@ -52,7 +52,8 @@ set(QTTS_ENGINE_CUDA
     ../engine/src/qtts_kernels.cu
     ../engine/src/qtts_decode.cu
     ../engine/src/qtts_vocoder_kernels.cu
-    ../engine/src/qtts_speaker.cu)
+    ../engine/src/qtts_speaker.cu
+    ../engine/src/qtts_codec_encoder.cu)
 
 # 源码是 UTF-8，而 MSVC 在中文区域默认按 GBK(936) 解码源文件：轻则刷 C4819，
 # 重则静默改写中文字符串。注意 add_compile_options 只作用于「之后创建」的目标，
@@ -169,6 +170,21 @@ if(QTTS_BUILD_TESTS)
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(qtts_min_tokens_test PRIVATE Qwen3TTSNative)
   set_target_properties(qtts_min_tokens_test PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_DEBUG "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
+
+  # ICL codec encoder 逐层对拍：native 中间张量与 Python golden 必须一致。
+  add_executable(qtts_codec_test tests/qtts_codec_test.c)
+  if(MSVC)
+    target_compile_options(qtts_codec_test PRIVATE ${QTTS_UTF8_OPTS})
+  endif()
+  target_include_directories(qtts_codec_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src)
+  target_link_libraries(qtts_codec_test PRIVATE qtts_engine)
+  set_target_properties(qtts_codec_test PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_DEBUG "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
