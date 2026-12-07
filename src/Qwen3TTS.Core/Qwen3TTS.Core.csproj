@@ -11,6 +11,11 @@
     <IsPackable>true</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>Qwen3TTS.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+  <ItemGroup>
     <!--
       PrivateAssets="all" 是必须的：否则 pack 会给 nuspec 写入一条
       <dependency id="Qwen3TTS.Native" .../>。而 Qwen3TTS.Native 是 IsPackable=false，

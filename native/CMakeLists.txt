@@ -144,4 +144,19 @@ if(QTTS_BUILD_TESTS)
       RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
+
+  # subtalker_* 参数必须独立于 talker 生效；用导出的 codec 码流做严格对拍。
+  add_executable(qtts_subtalker_test tests/qtts_subtalker_test.c)
+  if(MSVC)
+    target_compile_options(qtts_subtalker_test PRIVATE ${QTTS_UTF8_OPTS})
+  endif()
+  target_include_directories(qtts_subtalker_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(qtts_subtalker_test PRIVATE Qwen3TTSNative)
+  set_target_properties(qtts_subtalker_test PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_DEBUG "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
 endif()

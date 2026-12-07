@@ -194,6 +194,12 @@ typedef struct {
     float repetition_penalty;
     int max_new_tokens;
     uint64_t seed;
+    /* code predictor 的独立采样参数；负值表示继承 talker 的同名参数，
+     * subtalker_dosample = 0 表示 predictor 走 greedy。 */
+    int subtalker_dosample;
+    int subtalker_top_k;
+    float subtalker_top_p;
+    float subtalker_temperature;
 } qtts_generate_request_t;
 
 typedef struct {

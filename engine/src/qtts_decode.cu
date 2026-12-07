@@ -255,6 +255,12 @@ struct qtts_decode_ctx_s {
     uint64_t sample_step; /* 每次采样递增，用于派生确定性随机数 */
 
     /* 重复惩罚：seen 为已生成的 token0 掩码（[max_vocab] 字节） */
+    /* predictor 独立采样参数；< 0 表示继承 talker 对应值 */
+    int sub_dosample;
+    int sub_top_k;
+    float sub_top_p;
+    float sub_temperature;
+
     float repetition_penalty;
     unsigned char* seen;
 
@@ -294,6 +300,10 @@ qtts_status_t qtts_decode_ctx_create(qtts_decode_ctx_t** out,
     ctx->top_k = 50;
     ctx->top_p = 1.0f;
     ctx->seed = 2026u;
+    ctx->sub_dosample = -1;
+    ctx->sub_top_k = -1;
+    ctx->sub_top_p = -1.0f;
+    ctx->sub_temperature = -1.0f;
     ctx->repetition_penalty = 1.05f;
 
     if (cublasCreate(&ctx->cublas) != CUBLAS_STATUS_SUCCESS) { delete ctx; return QTTS_E_CUDA; }
@@ -363,6 +373,20 @@ void qtts_decode_set_sampling(qtts_decode_ctx_t* ctx, float temperature,
     ctx->top_p = top_p;
     ctx->seed = seed;
     ctx->sample_step = 0;
+}
+
+void qtts_decode_set_subtalker_sampling(qtts_decode_ctx_t* ctx,
+                                        int dosample, int top_k,
+                                        float top_p, float temperature)
+{
+    if (!ctx) return;
+    ctx->sub_dosample = dosample;
+    ctx->sub_top_k = top_k;
+    ctx->sub_top_p = top_p;
+    ctx->sub_temperature = temperature;
+    /* 图内采样内核的参数是捕获时按值写入的，参数变了必须重建。 */
+    if (ctx->graph_exec) { cudaGraphExecDestroy(ctx->graph_exec); ctx->graph_exec = nullptr; }
+    ctx->graph_groups = 0;
 }
 
 void qtts_decode_set_penalty(qtts_decode_ctx_t* ctx, float repetition_penalty)
@@ -744,9 +768,14 @@ static qtts_status_t pred_step(qtts_decode_ctx_t* ctx, const float* input_row,
     const qtts_device_tensor_t* lm = qtts_model_predictor_lm_head(ctx->model, lm_head_index);
     if (!lm) return QTTS_E_MODEL;
     linear_t(ctx->cublas, lm, ctx->hn, ctx->logits, 1, pc->vocab_size, Hp, ctx->stream);
-    /* 预测器词表 2048 全部是合法 codec 码，不做屏蔽 */
-    return qtts_gpu_sample_dev(ctx->logits, pc->vocab_size, ctx->temperature, ctx->top_k,
-                               ctx->top_p, ctx->seed_state, dev_out, ctx->stream);
+    /* 预测器词表 2048 全部是合法 codec 码，不做屏蔽。
+     * 独立参数 < 0 时继承 talker；dosample=0 的语义是 greedy（temperature<=0）。 */
+    float sub_t = (ctx->sub_dosample == 0) ? 0.0f
+                : (ctx->sub_temperature >= 0.0f ? ctx->sub_temperature : ctx->temperature);
+    int sub_k = ctx->sub_top_k >= 0 ? ctx->sub_top_k : ctx->top_k;
+    float sub_p = ctx->sub_top_p >= 0.0f ? ctx->sub_top_p : ctx->top_p;
+    return qtts_gpu_sample_dev(ctx->logits, pc->vocab_size, sub_t, sub_k,
+                               sub_p, ctx->seed_state, dev_out, ctx->stream);
 }
 
 /* 把 row 经 small_to_mtp_projection 投到预测器隐维度。 */

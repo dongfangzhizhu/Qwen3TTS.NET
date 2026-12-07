@@ -147,7 +147,7 @@ public sealed class Qwen3TtsClient : IDisposable
         }
     }
 
-    private string BuildRequestJson(SynthesisRequest request)
+    internal static string BuildRequestJson(SynthesisRequest request)
     {
         var payload = new JsonObject
         {
@@ -175,6 +175,22 @@ public sealed class Qwen3TtsClient : IDisposable
         if (!string.IsNullOrWhiteSpace(request.RefText))
         {
             payload["ref_text"] = request.RefText;
+        }
+        if (request.SubtalkerDoSample.HasValue)
+        {
+            payload["subtalker_dosample"] = request.SubtalkerDoSample.Value;
+        }
+        if (request.SubtalkerTopK.HasValue)
+        {
+            payload["subtalker_top_k"] = request.SubtalkerTopK.Value;
+        }
+        if (request.SubtalkerTopP.HasValue)
+        {
+            payload["subtalker_top_p"] = request.SubtalkerTopP.Value;
+        }
+        if (request.SubtalkerTemperature.HasValue)
+        {
+            payload["subtalker_temperature"] = request.SubtalkerTemperature.Value;
         }
         return payload.ToJsonString();
     }

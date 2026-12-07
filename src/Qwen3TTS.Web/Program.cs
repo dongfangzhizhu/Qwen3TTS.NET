@@ -208,6 +208,10 @@ public record SynthesisArgs
     public float RepetitionPenalty { get; init; } = 1.05f;
     public int MaxNewTokens { get; init; } = SynthesisRequest.DefaultMaxNewTokens;
     public long Seed { get; init; } = 2026;
+    public bool? SubtalkerDoSample { get; init; }
+    public int? SubtalkerTopK { get; init; }
+    public float? SubtalkerTopP { get; init; }
+    public float? SubtalkerTemperature { get; init; }
 
     public SynthesisRequest ToSynthesisRequest() => new()
     {
@@ -219,6 +223,10 @@ public record SynthesisArgs
         RepetitionPenalty = RepetitionPenalty,
         MaxNewTokens = MaxNewTokens <= 0 ? SynthesisRequest.DefaultMaxNewTokens : MaxNewTokens,
         Seed = Seed,
+        SubtalkerDoSample = SubtalkerDoSample,
+        SubtalkerTopK = SubtalkerTopK,
+        SubtalkerTopP = SubtalkerTopP,
+        SubtalkerTemperature = SubtalkerTemperature,
     };
 }
 

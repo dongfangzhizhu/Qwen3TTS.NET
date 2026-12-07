@@ -86,6 +86,34 @@ public sealed class AudioAndConfigTests
     }
 
     [Test]
+    public void BuildRequestJson_OmitsSubtalkerParamsWhenNotSet()
+    {
+        string json = Qwen3TtsClient.BuildRequestJson(new SynthesisRequest { Text = "测试" });
+
+        Assert.That(json, Does.Not.Contain("subtalker_"));
+    }
+
+    [Test]
+    public void BuildRequestJson_EmitsSubtalkerParamsWhenSet()
+    {
+        var request = new SynthesisRequest
+        {
+            Text = "测试",
+            SubtalkerDoSample = false,
+            SubtalkerTopK = 7,
+            SubtalkerTopP = 0.8f,
+            SubtalkerTemperature = 1.2f,
+        };
+
+        string json = Qwen3TtsClient.BuildRequestJson(request);
+
+        Assert.That(json, Does.Contain("\"subtalker_dosample\":false"));
+        Assert.That(json, Does.Contain("\"subtalker_top_k\":7"));
+        Assert.That(json, Does.Contain("\"subtalker_top_p\":0.8"));
+        Assert.That(json, Does.Contain("\"subtalker_temperature\":1.2"));
+    }
+
+    [Test]
     public void HostConfig_ToJsonCarriesEngineFields()
     {
         var config = new HostConfig

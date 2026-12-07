@@ -31,6 +31,13 @@ void qtts_decode_set_sampling(qtts_decode_ctx_t* ctx, float temperature,
 
 /* 重复惩罚（对齐上游 repetition_penalty，默认 1.05，greedy 下同样生效）。
  * 作用于已生成的 codec token0 历史，prefill 时重置。 */
+/* code predictor 的独立采样参数。任何参数为负表示继承 talker 对应值；
+ * dosample = 0 表示 predictor 走 greedy。修改后会使已捕获的 CUDA graph 失效，
+ * 下一帧自动按新参数重建。 */
+void qtts_decode_set_subtalker_sampling(qtts_decode_ctx_t* ctx,
+                                        int dosample, int top_k,
+                                        float top_p, float temperature);
+
 void qtts_decode_set_penalty(qtts_decode_ctx_t* ctx, float repetition_penalty);
 
 /* 构造 talker 的 prompt embedding 矩阵（设备端 [n_pos, hidden] 行主序）。

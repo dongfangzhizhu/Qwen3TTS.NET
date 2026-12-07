@@ -187,6 +187,11 @@ int qtts_synthesize(QttsHandle* handle, const char* request_json, const char* ou
 
     qtts_generate_request_t req;
     memset(&req, 0, sizeof(req));
+    /* 独立采样参数缺省为「继承 talker」，不能用 0 填充。 */
+    req.subtalker_dosample = -1;
+    req.subtalker_top_k = -1;
+    req.subtalker_top_p = -1.0f;
+    req.subtalker_temperature = -1.0f;
     const cJSON* n;
 
 #define GET_STR(field, key)                                                    \
@@ -216,6 +221,12 @@ int qtts_synthesize(QttsHandle* handle, const char* request_json, const char* ou
     req.max_new_tokens = (n && cJSON_IsNumber(n)) ? (int)n->valuedouble : 2048;
     n = cJSON_GetObjectItemCaseSensitive(root, "seed");
     req.seed = (n && cJSON_IsNumber(n)) ? (uint64_t)n->valuedouble : 2026u;
+    n = cJSON_GetObjectItemCaseSensitive(root, "subtalker_dosample");
+    if (n && cJSON_IsBool(n)) req.subtalker_dosample = cJSON_IsTrue(n) ? 1 : 0;
+    n = cJSON_GetObjectItemCaseSensitive(root, "subtalker_top_k");
+    if (n && cJSON_IsNumber(n)) req.subtalker_top_k = (int)n->valuedouble;
+    GET_NUM(subtalker_top_p, "subtalker_top_p", -1.0f);
+    GET_NUM(subtalker_temperature, "subtalker_temperature", -1.0f);
 #undef GET_STR
 #undef GET_NUM
 

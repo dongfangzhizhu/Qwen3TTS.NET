@@ -89,6 +89,11 @@ public sealed class SynthesisRequest
     public float RepetitionPenalty { get; set; } = 1.05f;
     public int MaxNewTokens { get; set; } = DefaultMaxNewTokens;
     public long Seed { get; set; } = 2026;
+    /// <summary>code predictor 独立采样参数；null 表示继承 talker 的同名参数。</summary>
+    public bool? SubtalkerDoSample { get; set; }
+    public int? SubtalkerTopK { get; set; }
+    public float? SubtalkerTopP { get; set; }
+    public float? SubtalkerTemperature { get; set; }
 }
 
 /// <summary>角色档案：把一次「音色设计」的 instruct 固化成可复用条目。</summary>
