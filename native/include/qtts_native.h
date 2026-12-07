@@ -23,6 +23,8 @@ QTTS_API const char* qtts_version(void);
  *     model_root  - directory containing Qwen3-TTS-12Hz-* subdirectories
  *     model_key   - "base" | "voice_design" | "custom_voice" | "base_small"
  *     device      - CUDA device index (integer, default 0)
+ *     dtype       - "bf16" (default) | "fp16" | "fp32": weight residency dtype;
+ *                   computation is always FP32
  * Returns NULL on failure; call qtts_last_error() for details. */
 QTTS_API QttsHandle* qtts_create(const char* config_json);
 

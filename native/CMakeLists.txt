@@ -174,4 +174,19 @@ if(QTTS_BUILD_TESTS)
       RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
+
+  # dtype 配置项：bf16/fp16/fp32 三种驻留精度都要能合成有效音频。
+  add_executable(qtts_dtype_test tests/qtts_dtype_test.c)
+  if(MSVC)
+    target_compile_options(qtts_dtype_test PRIVATE ${QTTS_UTF8_OPTS})
+  endif()
+  target_include_directories(qtts_dtype_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(qtts_dtype_test PRIVATE Qwen3TTSNative)
+  set_target_properties(qtts_dtype_test PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_DEBUG "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
 endif()

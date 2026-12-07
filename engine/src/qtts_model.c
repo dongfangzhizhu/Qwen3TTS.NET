@@ -73,14 +73,27 @@ static void free_layer(qtts_gpu_t* gpu, qtts_layer_t* layer)
  *
  * 诊断开关：QTTS_WEIGHT_F32=1 时退回 FP32 驻留（显存翻倍、带宽翻倍），
  * 用于在同一份二进制上做 FP32/BF16 逐 token 轨迹对拍，非调试场景不要开。 */
-static int weight_prefer_f32(void)
+static qtts_dtype_t g_weight_dtype = QTTS_DTYPE_BF16;
+static int g_weight_dtype_set = 0;
+
+void qtts_model_set_weight_dtype(qtts_dtype_t dtype)
 {
-    static int cached = -1;
-    if (cached < 0) {
-        const char* env = getenv("QTTS_WEIGHT_F32");
-        cached = (env && *env && *env != '0') ? 1 : 0;
+    g_weight_dtype = dtype;
+    g_weight_dtype_set = 1;
+}
+
+static qtts_dtype_t preferred_weight_dtype(void)
+{
+    if (g_weight_dtype_set) return g_weight_dtype;
+    const char* env = getenv("QTTS_WEIGHT_DTYPE");
+    if (env && *env) {
+        if (!strcmp(env, "fp16") || !strcmp(env, "f16")) return QTTS_DTYPE_F16;
+        if (!strcmp(env, "fp32") || !strcmp(env, "f32")) return QTTS_DTYPE_F32;
+        if (!strcmp(env, "bf16") || !strcmp(env, "bfloat16")) return QTTS_DTYPE_BF16;
     }
-    return cached;
+    const char* legacy = getenv("QTTS_WEIGHT_F32");
+    if (legacy && *legacy && *legacy != '0') return QTTS_DTYPE_F32;
+    return QTTS_DTYPE_BF16;
 }
 
 #define LOAD_TENSOR_BF16(field, fmt, ...)                                   \
@@ -89,9 +102,7 @@ static int weight_prefer_f32(void)
         snprintf(qtts_name, sizeof(qtts_name), fmt, ##__VA_ARGS__);         \
         qtts_status_t qtts_st_ = qtts_gpu_upload(model->gpu, &field,        \
                                                   &model->st, qtts_name,     \
-                                                  weight_prefer_f32()        \
-                                                  ? QTTS_DTYPE_F32           \
-                                                  : QTTS_DTYPE_BF16);        \
+                                                  preferred_weight_dtype()); \
         if (qtts_st_ != QTTS_OK) {                                          \
             if (err_name && err_size)                                       \
                 snprintf(err_name, err_size, "%s", qtts_name);              \

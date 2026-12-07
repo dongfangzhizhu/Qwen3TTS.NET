@@ -17,6 +17,9 @@ public sealed class HostConfig
     /// <summary>CUDA 设备序号。</summary>
     public int Device { get; set; }
 
+    /// <summary>权重驻留精度：bf16（默认）/ fp16 / fp32；计算始终 FP32。</summary>
+    public string Dtype { get; set; } = "bf16";
+
     /// <summary>生成音频与角色档案的落盘目录。</summary>
     public string OutputRoot { get; set; } = "";
 
@@ -31,6 +34,7 @@ public sealed class HostConfig
             ["model_root"] = ModelRoot,
             ["model_key"] = ModelKey,
             ["device"] = Device,
+            ["dtype"] = string.IsNullOrWhiteSpace(Dtype) ? "bf16" : Dtype,
         };
         return JsonSerializer.Serialize(payload);
     }
@@ -71,6 +75,7 @@ public sealed class HostConfig
             ModelRoot = Path.GetFullPath(modelRoot.Replace('\\', '/')),
             ModelKey = Environment.GetEnvironmentVariable("QWEN3TTS_MODEL_KEY") ?? "custom_voice",
             Device = device,
+            Dtype = Environment.GetEnvironmentVariable("QWEN3TTS_DTYPE") ?? "bf16",
             OutputRoot = Path.GetFullPath(outputRoot),
             CudaBin = Environment.GetEnvironmentVariable("QWEN3TTS_CUDA_BIN") ?? "",
         };

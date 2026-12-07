@@ -65,6 +65,7 @@ struct QttsHandle {
     qtts_vocoder_t* voc;
     char model_dir[1024];
     char model_key[64];
+    char weight_dtype[16];
 };
 
 const char* qtts_version(void)
@@ -96,6 +97,23 @@ QttsHandle* qtts_create(const char* config_json)
     int device = 0;
     if (device_node && cJSON_IsNumber(device_node)) device = (int)device_node->valuedouble;
 
+    qtts_dtype_t weight_dtype = QTTS_DTYPE_BF16;
+    const char* dtype_name = "bf16";
+    const cJSON* dtype = cJSON_GetObjectItemCaseSensitive(root, "dtype");
+    if (dtype && cJSON_IsString(dtype)) {
+        if (!strcmp(dtype->valuestring, "fp16") || !strcmp(dtype->valuestring, "f16")) {
+            weight_dtype = QTTS_DTYPE_F16;
+            dtype_name = "fp16";
+        } else if (!strcmp(dtype->valuestring, "fp32") || !strcmp(dtype->valuestring, "f32")) {
+            weight_dtype = QTTS_DTYPE_F32;
+            dtype_name = "fp32";
+        } else if (strcmp(dtype->valuestring, "bf16") && strcmp(dtype->valuestring, "bfloat16")) {
+            cJSON_Delete(root);
+            set_error("unknown dtype (use bf16/fp16/fp32)");
+            return NULL;
+        }
+    }
+
     /* Map internal keys to official model directory names. */
     const char* dir_name = NULL;
     const char* key = model_key->valuestring;
@@ -117,8 +135,10 @@ QttsHandle* qtts_create(const char* config_json)
     if (!handle) { cJSON_Delete(root); set_error("out of memory"); return NULL; }
     snprintf(handle->model_dir, sizeof(handle->model_dir), "%s", model_dir);
     snprintf(handle->model_key, sizeof(handle->model_key), "%s", model_key->valuestring);
+    snprintf(handle->weight_dtype, sizeof(handle->weight_dtype), "%s", dtype_name);
     cJSON_Delete(root);
 
+    qtts_model_set_weight_dtype(weight_dtype);
     qtts_status_t st = qtts_gpu_init(&handle->gpu, device);
     if (st != QTTS_OK) {
         snprintf(g_last_error, sizeof(g_last_error), "GPU init failed: %s", qtts_status_name(st));
@@ -163,14 +183,16 @@ const char* qtts_doctor(QttsHandle* handle)
     char buffer[2048];
     char dir_esc[1400];
     char key_esc[128];
+    char dtype_esc[32];
     json_escape_into(dir_esc, sizeof(dir_esc), handle->model_dir);
     json_escape_into(key_esc, sizeof(key_esc), handle->model_key);
+    json_escape_into(dtype_esc, sizeof(dtype_esc), handle->weight_dtype);
     snprintf(buffer, sizeof(buffer),
              "{\"ok\":true,\"gpu\":\"%s\",\"vram_bytes\":%llu,"
-             "\"model_dir\":\"%s\",\"model_key\":\"%s\"}",
+             "\"model_dir\":\"%s\",\"model_key\":\"%s\",\"weight_dtype\":\"%s\"}",
              qtts_gpu_name(handle->gpu),
              (unsigned long long)qtts_gpu_vram_bytes(handle->gpu),
-             dir_esc, key_esc);
+             dir_esc, key_esc, dtype_esc);
     return dup_string(buffer);
 }
 

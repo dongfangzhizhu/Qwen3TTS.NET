@@ -11,6 +11,7 @@
 #include "qtts_decode.h"
 
 #include <cuda_runtime.h>
+#include <cuda_fp16.h>
 #include <cublas_v2.h>
 
 #include <cstdio>
@@ -155,16 +156,42 @@ __global__ void qtts_kernel_gemv_bf16(const uint16_t* __restrict__ W,
     }
 }
 
+/* FP16 驻留路径：fp16 精度低于 bf16 的动态范围，但某些上游 dtype=fp16
+ * 配置需要它。这里用标量 half→float 保证正确性；该选项不追求极致性能。 */
+__global__ void qtts_kernel_gemv_f16(const __half* __restrict__ W,
+                                     const float* __restrict__ x,
+                                     float* __restrict__ y,
+                                     int out_dim, int in_dim)
+{
+    const int row = blockIdx.x;
+    const int col = blockIdx.y;
+    if (row >= out_dim) return;
+    const __half* wrow = W + (size_t)row * in_dim;
+    const float* xrow = x + (size_t)col * in_dim;
+    float acc = 0.0f;
+    for (int i = threadIdx.x; i < in_dim; i += blockDim.x)
+        acc += __half2float(wrow[i]) * xrow[i];
+    for (int off = 16; off > 0; off >>= 1)
+        acc += __shfl_down_sync(0xffffffffu, acc, off);
+    if (threadIdx.x == 0)
+        y[(size_t)col * out_dim + row] = acc;
+}
+
 /* 统一入口：按权重 dtype 分流。rows=1 的纯 GEMV 与多行 GEMM 都已覆盖。 */
 static void linear_t(cublasHandle_t handle, const qtts_device_tensor_t* W,
                      const float* x, float* y,
                      int rows, int out_dim, int in_dim, cudaStream_t stream)
 {
     if (!W || rows <= 0 || out_dim <= 0 || in_dim <= 0) return;
+    dim3 grid(out_dim, rows);
     if (W->dtype == QTTS_DTYPE_BF16) {
-        dim3 grid(out_dim, rows);
         qtts_kernel_gemv_bf16<<<grid, QTTS_GEMV_WARPS * 32, 0, stream>>>(
             (const uint16_t*)W->dptr, x, y, out_dim, in_dim);
+        return;
+    }
+    if (W->dtype == QTTS_DTYPE_F16) {
+        qtts_kernel_gemv_f16<<<grid, 32, 0, stream>>>(
+            (const __half*)W->dptr, x, y, out_dim, in_dim);
         return;
     }
     const float alpha = 1.0f, beta = 0.0f;

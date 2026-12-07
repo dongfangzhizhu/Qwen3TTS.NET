@@ -154,6 +154,11 @@ typedef struct {
     qtts_device_tensor_t input_norm, post_norm;
 } qtts_layer_t;
 
+/* 选择大模型权重的驻留精度；在 qtts_model_load 之前调用。
+ * 未显式设置时读环境变量 QTTS_WEIGHT_DTYPE（bf16/fp16/fp32），
+ * 再兼容旧的 QTTS_WEIGHT_F32。小向量（norm/bias）始终是 FP32。 */
+void qtts_model_set_weight_dtype(qtts_dtype_t dtype);
+
 qtts_status_t qtts_model_load(qtts_model_t** out, qtts_gpu_t* gpu,
                               const char* model_dir);
 void qtts_model_free(qtts_model_t* model);

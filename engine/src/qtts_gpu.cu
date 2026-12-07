@@ -134,10 +134,33 @@ qtts_status_t qtts_gpu_upload(qtts_gpu_t* gpu, qtts_device_tensor_t* dst,
     const unsigned char* host = st->data + meta->offset;
     cudaError_t copy_err = cudaSuccess;
 
+    /* FP16 驻留：源为 FP32/BF16 时先在主机侧量化成 half，再按 2 字节上传。
+     * 与 BF16 直传不同，FP16 需要真正的数值转换，不能逐位拷贝。 */
+    if (want_dtype == QTTS_DTYPE_F16 && meta->dtype != QTTS_DTYPE_F16) {
+        uint16_t* host_f16 = (uint16_t*)malloc(count * sizeof(uint16_t));
+        if (!host_f16) { cudaFree(dptr); return QTTS_E_OOM; }
+        for (size_t i = 0; i < count; ++i) {
+            float v;
+            if (meta->dtype == QTTS_DTYPE_F32) {
+                memcpy(&v, host + i * sizeof(float), sizeof(float));
+            } else if (meta->dtype == QTTS_DTYPE_BF16) {
+                uint32_t bits = (uint32_t)((const uint16_t*)host)[i] << 16;
+                memcpy(&v, &bits, sizeof(float));
+            } else {
+                free(host_f16);
+                cudaFree(dptr);
+                return QTTS_E_MODEL;
+            }
+            __half h = __float2half_rn(v);
+            memcpy(&host_f16[i], &h, sizeof(uint16_t));
+        }
+        copy_err = cudaMemcpy(dptr, host_f16, bytes, cudaMemcpyHostToDevice);
+        free(host_f16);
+    }
     /* A device kernel cannot dereference an mmap'd host pointer. Doing so
      * corrupts the CUDA context and the NEXT cudaMalloc fails with a
      * misleading OOM. Convert on the host, then upload a plain FP32 buffer. */
-    if (want_dtype == QTTS_DTYPE_F32 && meta->dtype != QTTS_DTYPE_F32) {
+    else if (want_dtype == QTTS_DTYPE_F32 && meta->dtype != QTTS_DTYPE_F32) {
         float* host_f32 = (float*)malloc(count * sizeof(float));
         if (!host_f32) { cudaFree(dptr); return QTTS_E_OOM; }
         if (meta->dtype == QTTS_DTYPE_BF16) {

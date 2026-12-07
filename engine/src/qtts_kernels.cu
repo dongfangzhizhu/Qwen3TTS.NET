@@ -16,6 +16,7 @@
 #include "qtts.h"
 
 #include <cuda_runtime.h>
+#include <cuda_fp16.h>
 #include <cublas_v2.h>
 
 #include <cmath>
@@ -530,6 +531,15 @@ __global__ void qtts_kernel_gather_row_bf16(const uint16_t* __restrict__ table,
     }
 }
 
+/* FP16 驻留的 embedding 表：half→float 后再进入 FP32 工作区。 */
+__global__ void qtts_kernel_gather_row_f16(const __half* __restrict__ table,
+                                           float* __restrict__ dst, int hidden,
+                                           int token_id)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < hidden) dst[i] = __half2float(table[(size_t)token_id * hidden + i]);
+}
+
 /* dtype 感知版：按表的实际存储类型取行。embedding 表按 BF16 驻留能省一半显存，
  * 必须用这个入口；按 float* 强转读 BF16 表只会拿到错位字节。 */
 qtts_status_t qtts_gpu_copy_embedding_row_dt(const void* table, int dtype, int vocab,
@@ -543,6 +553,9 @@ qtts_status_t qtts_gpu_copy_embedding_row_dt(const void* table, int dtype, int v
     if (dtype == (int)QTTS_DTYPE_BF16)
         qtts_kernel_gather_row_bf16<<<blocks, threads, 0, stream>>>(
             (const uint16_t*)table, dst, hidden, token_id);
+    else if (dtype == (int)QTTS_DTYPE_F16)
+        qtts_kernel_gather_row_f16<<<blocks, threads, 0, stream>>>(
+            (const __half*)table, dst, hidden, token_id);
     else
         qtts_kernel_gather_row<<<blocks, threads, 0, stream>>>(
             (const float*)table, dst, hidden, token_id);
@@ -578,6 +591,14 @@ __global__ void qtts_kernel_gather_row_bf16_dev(const uint16_t* __restrict__ tab
     }
 }
 
+__global__ void qtts_kernel_gather_row_f16_dev(const __half* __restrict__ table,
+                                               float* __restrict__ dst, int hidden,
+                                               const int* __restrict__ dev_token)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < hidden) dst[i] = __half2float(table[(size_t)(*dev_token) * hidden + i]);
+}
+
 qtts_status_t qtts_gpu_copy_embedding_row_dev(const void* table, int dtype, int vocab,
                                               int hidden, const int* dev_token, float* dst,
                                               cudaStream_t stream)
@@ -589,6 +610,9 @@ qtts_status_t qtts_gpu_copy_embedding_row_dev(const void* table, int dtype, int 
     if (dtype == (int)QTTS_DTYPE_BF16)
         qtts_kernel_gather_row_bf16_dev<<<blocks, threads, 0, stream>>>(
             (const uint16_t*)table, dst, hidden, dev_token);
+    else if (dtype == (int)QTTS_DTYPE_F16)
+        qtts_kernel_gather_row_f16_dev<<<blocks, threads, 0, stream>>>(
+            (const __half*)table, dst, hidden, dev_token);
     else
         qtts_kernel_gather_row_dev<<<blocks, threads, 0, stream>>>(
             (const float*)table, dst, hidden, dev_token);

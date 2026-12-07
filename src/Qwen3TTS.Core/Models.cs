@@ -20,6 +20,9 @@ public sealed class DoctorInfo
     [JsonPropertyName("model_key")]
     public string ModelKey { get; set; } = "";
 
+    [JsonPropertyName("weight_dtype")]
+    public string WeightDtype { get; set; } = "";
+
     /// <summary>显存 GiB，便于前端显示。</summary>
     [JsonIgnore]
     public double VramGib => VramBytes / 1024.0 / 1024.0 / 1024.0;

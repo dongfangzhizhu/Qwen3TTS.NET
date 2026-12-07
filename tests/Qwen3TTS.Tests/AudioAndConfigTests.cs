@@ -130,5 +130,14 @@ public sealed class AudioAndConfigTests
         Assert.That(json, Does.Contain("\"model_root\":\"/models\""));
         Assert.That(json, Does.Contain("\"model_key\":\"custom_voice\""));
         Assert.That(json, Does.Contain("\"device\":1"));
+        Assert.That(json, Does.Contain("\"dtype\":\"bf16\""));
+    }
+
+    [Test]
+    public void HostConfig_HonorsDtypeOverride()
+    {
+        var config = new HostConfig { ModelRoot = "/models", Dtype = "fp16" };
+
+        Assert.That(config.ToJson(), Does.Contain("\"dtype\":\"fp16\""));
     }
 }
