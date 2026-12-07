@@ -177,6 +177,10 @@ public sealed class Qwen3TtsClient : IDisposable
         {
             payload["ref_text"] = request.RefText;
         }
+        if (request.IclMode)
+        {
+            payload["icl_mode"] = true;
+        }
         if (request.SubtalkerDoSample.HasValue)
         {
             payload["subtalker_dosample"] = request.SubtalkerDoSample.Value;

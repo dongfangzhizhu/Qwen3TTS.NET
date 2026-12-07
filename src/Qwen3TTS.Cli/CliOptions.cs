@@ -28,6 +28,9 @@ public sealed class CliOptions
     [JsonPropertyName("refText")]
     public string? RefText { get; set; }
 
+    [JsonPropertyName("iclMode")]
+    public bool IclMode { get; set; }
+
     [JsonPropertyName("modelKey")]
     public string? ModelKey { get; set; }
 
@@ -63,6 +66,7 @@ public sealed class CliOptions
         Instruct = string.IsNullOrWhiteSpace(Instruct) ? null : Instruct,
         RefAudio = string.IsNullOrWhiteSpace(RefAudio) ? null : RefAudio,
         RefText = string.IsNullOrWhiteSpace(RefText) ? null : RefText,
+        IclMode = IclMode,
         Temperature = Temperature,
         TopK = TopK,
         TopP = TopP,
@@ -103,8 +107,18 @@ public sealed class CliOptions
             else
             {
                 key = body;
-                if (i + 1 >= args.Length) throw new ArgumentException($"参数 --{key} 缺少取值");
-                value = args[++i];
+                // 布尔开关允许省略取值：--icl-mode 等价于 --icl-mode=true。
+                if (key.Equals("icl-mode", StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("iclMode", StringComparison.OrdinalIgnoreCase))
+                {
+                    value = (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        ? args[++i] : "true";
+                }
+                else
+                {
+                    if (i + 1 >= args.Length) throw new ArgumentException($"参数 --{key} 缺少取值");
+                    value = args[++i];
+                }
             }
             Apply(options, key, value);
         }
@@ -135,6 +149,8 @@ public sealed class CliOptions
             case "instruct": o.Instruct = value; break;
             case "refaudio": o.RefAudio = value; break;
             case "reftext": o.RefText = value; break;
+            case "icl":
+            case "iclmode": o.IclMode = ParseBool(key, value); break;
             case "model":
             case "modelkey": o.ModelKey = value; break;
             case "temperature": o.Temperature = ParseFloat(key, value); break;
@@ -147,6 +163,10 @@ public sealed class CliOptions
             default: throw new ArgumentException($"未知参数 --{key}");
         }
     }
+
+    private static bool ParseBool(string key, string value) =>
+        bool.TryParse(value, out bool v)
+            ? v : throw new ArgumentException($"--{key} 需要 true/false，收到 '{value}'");
 
     private static int ParseInt(string key, string value) =>
         int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v)

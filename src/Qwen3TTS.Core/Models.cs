@@ -84,8 +84,10 @@ public sealed class SynthesisRequest
     public string? Instruct { get; set; }
     /// <summary>参考音频路径（voice clone）。仅 Base 模型支持。</summary>
     public string? RefAudio { get; set; }
-    /// <summary>参考音频对应文本（ICL 模式使用；当前 x-vector 模式可留空）。</summary>
+    /// <summary>参考音频对应文本（ICL 模式必填；x-vector 模式可留空）。</summary>
     public string? RefText { get; set; }
+    /// <summary>true 时启用 ICL ref_code 音色复刻（需 ref_audio + ref_text，且仅 Base 模型支持）；false（默认）为 x-vector 克隆。</summary>
+    public bool IclMode { get; set; }
     public float Temperature { get; set; } = 0.9f;
     public int TopK { get; set; } = 50;
     public float TopP { get; set; } = 1.0f;

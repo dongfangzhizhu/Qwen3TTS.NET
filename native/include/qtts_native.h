@@ -38,7 +38,12 @@ QTTS_API const char* qtts_doctor(QttsHandle* handle);
 /* Synthesize speech.
  *   request_json: UTF-8 JSON object with keys:
  *     text, language, ref_audio, ref_text, instruct, speaker,
- *     temperature, top_k, top_p, repetition_penalty, max_new_tokens, seed
+ *     temperature, top_k, top_p, repetition_penalty, max_new_tokens, seed,
+ *     min_new_tokens, subtalker_dosample/top_k/top_p/temperature,
+ *     icl_mode (bool): true 时在 ref_audio + ref_text 上启用 ICL ref_code
+ *                      音色复刻（需 base 模型含 speech_tokenizer encoder）；
+ *                      false（默认）为 x-vector 克隆
+ *   ref_text 在 icl_mode=true 时必填。
  *   out_wav_path: absolute path for the 16-bit PCM WAV file to write
  * Returns 0 on success, non-zero error code on failure. */
 QTTS_API int qtts_synthesize(QttsHandle* handle,

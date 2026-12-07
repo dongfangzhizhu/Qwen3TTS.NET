@@ -57,6 +57,30 @@ public sealed class CliParserTests
     }
 
     [Test]
+    public void ParseArgs_IclModeSwitch()
+    {
+        var bare = CliOptions.ParseArgs(new[]
+        {
+            "clone", "--text", "你好", "--ref-audio", "a.wav", "--ref-text", "参考", "--icl-mode"
+        });
+        Assert.That(bare.IclMode, Is.True);
+        Assert.That(bare.ToSynthesisRequest().IclMode, Is.True);
+
+        var off = CliOptions.ParseArgs(new[] { "clone", "--text", "你好", "--icl-mode=false" });
+        Assert.That(off.IclMode, Is.False);
+    }
+
+    [Test]
+    public void ParseServeLine_AcceptsIclMode()
+    {
+        var options = CliOptions.ParseServeLine(
+            "{\"command\":\"clone\",\"text\":\"你好\",\"iclMode\":true,\"refText\":\"参考\"}");
+
+        Assert.That(options.IclMode, Is.True);
+        Assert.That(options.ToSynthesisRequest().IclMode, Is.True);
+    }
+
+    [Test]
     public void ParseServeLine_RejectsServeCommand()
     {
         Assert.Throws<ArgumentException>(() => CliOptions.ParseServeLine("{\"command\":\"serve\"}"));

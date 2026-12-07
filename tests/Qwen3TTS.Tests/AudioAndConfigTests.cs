@@ -116,6 +116,23 @@ public sealed class AudioAndConfigTests
     }
 
     [Test]
+    public void BuildRequestJson_IclMode()
+    {
+        var plain = new SynthesisRequest { Text = "测试", RefAudio = "a.wav", RefText = "你好" };
+        string plainJson = Qwen3TtsClient.BuildRequestJson(plain);
+        Assert.That(plainJson, Does.Not.Contain("icl_mode"));  // 默认 x-vector 路线
+
+        var icl = new SynthesisRequest
+        {
+            Text = "测试", RefAudio = "a.wav", RefText = "这是参考文本", IclMode = true
+        };
+        string iclJson = Qwen3TtsClient.BuildRequestJson(icl);
+        Assert.That(iclJson, Does.Contain("\"icl_mode\":true"));
+        // System.Text.Json 默认把非 ASCII 转义为 \uXXXX，因此只断言字段存在。
+        Assert.That(iclJson, Does.Contain("\"ref_text\":"));
+    }
+
+    [Test]
     public void HostConfig_ToJsonCarriesEngineFields()
     {
         var config = new HostConfig

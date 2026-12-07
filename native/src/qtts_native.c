@@ -233,6 +233,10 @@ int qtts_synthesize(QttsHandle* handle, const char* request_json, const char* ou
     GET_STR(language, "language");
     GET_STR(ref_audio_path, "ref_audio");
     GET_STR(ref_text, "ref_text");
+    /* ICL 音色复刻：需要 ref_audio + ref_text，走 ref_code 语义 token 提示；
+     * 缺省 false 保持既有 x-vector 克隆行为。 */
+    n = cJSON_GetObjectItemCaseSensitive(root, "icl_mode");
+    req.icl_mode = (n && cJSON_IsBool(n) && cJSON_IsTrue(n)) ? 1 : 0;
     GET_STR(instruct, "instruct");
     GET_STR(speaker, "speaker");
     GET_NUM(temperature, "temperature", 0.9f);

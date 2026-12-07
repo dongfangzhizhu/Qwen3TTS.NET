@@ -220,8 +220,8 @@ app.MapPost("/api/characters", (CharacterRequest req) =>
 app.MapDelete("/api/characters/{name}", (string name) =>
     Run(() => Task.FromResult<object?>(new { deleted = client.DeleteCharacter(name) })));
 
-// 复制音色：从参考音频提取 x-vector，作为音色位构造 prompt（Base 模型）。
-// 目前是 xvec_only 路线；ICL 模式还需要 codec encoder，尚未接入。
+// 复制音色（Base 模型）：iclMode=false 走 x-vector 路线；
+// iclMode=true 走 ICL ref_code 路线，必须提供 refText（参考音频逐字稿）。
 app.MapPost("/api/clone", (CloneRequest req) =>
     Run(async () =>
     {
@@ -233,9 +233,14 @@ app.MapPost("/api/clone", (CloneRequest req) =>
         {
             throw new ArgumentException($"参考音频不存在: {req.RefAudio}");
         }
+        if (req.IclMode && string.IsNullOrWhiteSpace(req.RefText))
+        {
+            throw new ArgumentException("ICL 模式必须提供 refText（参考音频逐字稿）");
+        }
         var request = req.ToSynthesisRequest();
         request.RefAudio = req.RefAudio;
         request.RefText = string.IsNullOrWhiteSpace(req.RefText) ? null : req.RefText;
+        request.IclMode = req.IclMode;
         request.Speaker = null;
         return await client.SynthesizeAsync(request, req.ModelKey ?? "base");
     }));
@@ -352,5 +357,7 @@ public sealed record CloneRequest : SynthesisArgs
 {
     public string? RefAudio { get; init; }
     public string? RefText { get; init; }
+    /// <summary>true 启用 ICL ref_code 复刻；false（默认）为 x-vector。</summary>
+    public bool IclMode { get; init; }
     public string? ModelKey { get; init; }
 }
