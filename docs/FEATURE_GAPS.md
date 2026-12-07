@@ -1,0 +1,50 @@
+# Qwen3TTS.NET 功能缺口与实现难度评估
+
+日期：2026-12-07
+对照基准：`Faster-Qwen3-tts`（CLI + WebUI）、`Qwen3TTS`（Studio WebUI / CLI / characters）、`qwen-tts` 上游模型接口。
+
+## 难度口径
+
+| 级别 | 含义（一名熟悉本代码库的开发者，含对拍验证） |
+|---|---|
+| 低 | ≤ 1 人日，改动集中在 1–2 个文件，无新算子 |
+| 中 | 2–4 人日，跨 C ABI / .NET / WebUI 多层，或需新增中等规模算子 |
+| 高 | 5–10 人日，需新增完整推理分支（新权重加载 + CUDA kernel + 逐层对拍） |
+| 很高 | > 10 人日，或架构性重写，投入产出比低 |
+
+## 清单
+
+| # | 缺失能力 | 上游依据 | 当前状态 | 难度 | 关键工作与风险 |
+|---|---|---|---|---|---|
+| 1 | ICL 音色复制（语义 token 提示） | `clone` 默认模式；`create_voice_clone_prompt(x_vector_only_mode=False)` | 仅 x-vector 路线；`ref_text` 被忽略 | **高** | 需实现 `speech_tokenizer` 的 encoder（8 层 conv + transformer + RVQ，682 MB / 496 张量），新增 CUDA 算子并逐层对拍；还要把 `ref_code` 插入 codec 提示段、声码器输出拼接后按比例裁掉参考段。已有 decoder 可复用，但 encoder 是独立分支。 |
+| 2 | 流式生成（`--streaming --chunk-size`） | `faster_qwen3_tts/streaming.py`，按 chunk yield codec | 仅整段生成后一次性写 WAV | **高** | 解码循环本身是逐帧的，可直接改为逐块回调；难点在声码器的分段解码（卷积/transformer 感受野重叠与边界拼接）以及 C ABI 回调、.NET 异步流、WebUI 音频流播放。需验证分块输出与整段输出的一致性。 |
+| 3 | CPU 后端（`--device cpu`） | CLI `--device cuda/cpu` | 仅 CUDA；`qtts_gpu_stub.c` 不产音频 | **很高** | 全部算子为手写 CUDA + cuBLAS + CUDA graph，CPU 路径需重写 talker / predictor / vocoder / speaker encoder，且 1.7B 模型 CPU 推理性能不可接受。建议不做。 |
+| 4 | dtype 选择（bf16 / fp16 / fp32） | CLI `--dtype` | BF16 驻留 + FP32 计算；`QTTS_WEIGHT_F32=1` 可退回 FP32 | **低** | 在 `qtts_gpu_upload` 增加 fp16 转换分支并透传配置项即可；上游对拍仍以 bf16/fp32 为主。 |
+| 5 | subtalker 独立采样参数 | `subtalker_dosample/top_k/top_p/temperature` | talker 与 predictor 共用同一组采样参数 | **低** | 请求结构体 + `qtts_decode_set_sampling` + `qtts_gpu_sample_dev` 调用点（predictor 段）各加 4 个字段；.NET DTO / WebUI 同步暴露。 |
+| 6 | `min_new_tokens` | `generate.py` / `streaming.py` 默认 2 | 未暴露；首帧即允许 EOS | **低** | 在采样前按已生成帧数屏蔽 EOS；注意 CUDA graph 内种子状态与屏蔽掩码的同步。 |
+| 7 | 批量合成（多文本 / 多说话人） | `generate_voice_*` 接受 `List[str]` | 单条请求、引擎串行 | **中–高** | 真批量需 padding mask、batch KV cache、CUDA graph 按 batch 重捕获；仅在 .NET 层循环调用是「低」成本但不节省推理时间。建议先做应用层循环。 |
+| 8 | 逐步喂文本（模拟 streaming 文本输入） | `--no-non-streaming-mode` | 固定整段 prefill，逐帧补 `tts_pad` | **中** | 上游文档明确这只是模拟流式文本输入，并非真流式；需在 `trailing_text_hiddens` 上按步替换 pad，收益有限。 |
+| 9 | 多候选音色设计 + 试听挑选 | Studio WebUI `①音色设计` 候选数 1–5 | 每次只生成 1 条 | **低–中** | VoiceDesign 推理已通；只需不同 seed / temperature / top_p 循环生成、落盘候选、前端选择。 |
+| 10 | 角色 prompt 固化与复用（Voice Design then Clone） | Studio `characters.py`：`prompt.pt` + `reference.wav` + 候选目录 | `.NET` 角色档案仅保存 instruct JSON，无参考音频/prompt | **中（依赖 #1 则为高）** | 若只固化 x-vector，可直接把 2048 维向量与参考音频写进角色目录并复用；完整对齐上游需要 ICL prompt 的二进制持久化与重建。 |
+| 11 | CLI 工具 | Studio `cli.py`、参考 `serve`（stdin 协议） | 仅 WebUI + NuGet smoke sample | **低** | 新建一个 `dotnet` 控制台项目复用 `Qwen3TtsClient`，实现 `list/design/clone/tts/serve`；serve 用 stdin JSON 行协议。 |
+| 12 | 长文本按行批量输出 | Studio WebUI「每行一句」 | WebUI 单次单条文本 | **低** | 在 WebUI/API 层按行拆分并逐句调用，返回多个音频 URL；无需改 native。 |
+| 13 | 非 WAV 参考音频输入（MP3/FLAC/m4a） | 上游通过 torchaudio/ffmpeg 解码 | `qtts_wav_read` 仅支持 WAV（PCM 8/16/24/32 + float32/64） | **中** | native 侧引入 libav 会破坏「无第三方运行依赖」的设计；建议在 .NET 上传阶段转码为 WAV 再交给引擎，需处理转码组件分发。 |
+| 14 | 进度反馈 / 取消 / 任务队列 | 上游 CLI 流式输出耗时信息 | 同步请求，仅 `QTTS_PROFILE_TIME` 写 stderr | **低–中** | 增加 job id + 进度轮询端点；引擎是单实例串行，取消需协作式检查点（在帧循环里检查标志）。 |
+| 15 | 多模型常驻 / 显存保护 | Studio 限制最多驻留 2 个 1.7B 模型 | 一个进程一个模型，切换需重载 3.4 GB | **中–高** | 需要多 handle LRU、显存预算与并发互斥；当前冷启动 1.5–1.7 s（热盘）尚可接受，优先级低。 |
+| 16 | native 单元测试与 CI GPU 对拍 | 上游有 benchmark / parity 脚本 | 仅 3 个 NUnit 测试（WAV 解析、配置序列化） | **中** | 把 golden codes/logits 对拍脚本固化为可在有 GPU 的机器上运行的测试；CI 当前无 GPU runner，只能做无 GPU 的 C ABI 冒烟。 |
+| 17 | `max_new_tokens` 默认值一致性 | CLI / native 默认 2048 | .NET `SynthesisArgs` 默认 1024 | **低** | 一处常量修改 + 测试断言。 |
+| 18 | `language=Auto` 语义一致性 | CLI 默认 `Auto` | native 查表失败后走 nothink 提示，与上游等价 | **低** | 已等价，仅需补一条对拍测试确认；不算真正缺口。 |
+
+## 建议顺序（性价比优先）
+
+1. **第一批（低风险、立即可做）**：#17、#5、#6、#4、#9、#12、#11 —— 全部不触碰推理内核，改动集中且可快速验证。
+2. **第二批（产品体验）**：#14、#10（x-vector 版）、#13 —— 需要 WebUI / API / 分发层面的设计。
+3. **第三批（核心能力，投入大）**：#1 ICL → #2 streaming。两者都涉及新算子与分块声码器，建议分别独立提交、逐层对拍后再合并。
+4. **不建议投入**：#3 CPU 后端；#15 多模型常驻在当前冷启动已可接受的情况下收益有限。
+5. **工程补强**：#16 可与第一批并行，先把已有 golden 数据固化为回归测试。
+
+## 备注
+
+- 上述「人日」是相对工作量估计，用于排序，不是交付承诺；实际耗时取决于对拍严格程度。
+- #1 所需权重已在本机存在：`models/Qwen3-TTS-12Hz-1.7B-Base/speech_tokenizer/model.safetensors`（682 MB），无需额外下载。
+- #2 的关键验证点是分块声码器与整段声码器输出的边界一致性；若无法对齐，只能退化为「逐块 yield codec、整段结束后一次性播放」，产品价值会明显下降。
