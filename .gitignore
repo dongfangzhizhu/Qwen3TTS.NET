@@ -26,6 +26,7 @@ obj/
 output/
 logs/
 *.log
+artifacts/golden/
 
 # OS
 Thumbs.db
