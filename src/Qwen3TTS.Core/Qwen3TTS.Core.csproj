@@ -7,7 +7,7 @@
 
     <!-- 对外只发一个包：Qwen3TTS。含托管层 + Qwen3TTS.Native 程序集 + 双平台原生库。 -->
     <PackageId>Qwen3TTS</PackageId>
-    <Description>Qwen3-TTS 的纯 C/CUDA 原生推理引擎与 .NET 封装（不依赖 Python）。支持预置音色、指令式音色设计与参考音频音色复制，Windows/Linux 双平台。</Description>
+    <Description>Qwen3-TTS 的纯 C/CUDA 原生推理引擎与 .NET 封装（不依赖 Python）。支持预置音色、指令式音色设计与多候选试听、参考音频音色复制（ICL）、流式合成、角色音色固化与复用（.qprompt），Windows/Linux 双平台。</Description>
     <IsPackable>true</IsPackable>
   </PropertyGroup>
   <ItemGroup>
