@@ -11,47 +11,45 @@
 #include "qtts.h"
 #include "qtts_codec_encoder.h"
 #include "qtts_decode.h"
+#include "qtts_path.h"
 #include "qtts_prompt.h"
 #include "qtts_speaker.h"
 #include "qtts_vocoder.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <time.h>
 
-#ifdef _WIN32
-#include <direct.h>
-#define QTTS_MKDIR(p) _mkdir(p)
-#else
-#include <sys/stat.h>
-#include <sys/types.h>
-#define QTTS_MKDIR(p) mkdir((p), 0777)
-#endif
+/* 失败细节通道：native 层只会拿到状态码（如 EIO），而"哪个路径打不开、系统
+ * 错误码是多少"才是可操作的诊断信息，必须能一路透出到 .NET / WebUI。 */
+static char g_pipeline_error[768] = "";
+
+const char* qtts_pipeline_last_error(void)
+{
+    return g_pipeline_error;
+}
+
+static void pipeline_clear_error(void)
+{
+    g_pipeline_error[0] = '\0';
+}
+
+static void pipeline_set_error(const char* fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_pipeline_error, sizeof(g_pipeline_error), fmt, ap);
+    va_end(ap);
+}
 
 /* 输出目录不存在时 fopen 直接 EIO。C ABI 的调用方（含 shell 脚本、其他语言）
  * 通常不会预建目录，所以这里逐级创建父目录；已存在则忽略返回值。 */
 static void ensure_parent_dir(const char* path)
 {
-    char buf[1024];
-    size_t n = strlen(path);
-    if (n == 0 || n >= sizeof(buf)) return;
-    memcpy(buf, path, n + 1);
-
-    size_t cut = 0;
-    for (size_t i = 0; i < n; ++i) {
-        if (buf[i] == '/' || buf[i] == '\\') cut = i;
-    }
-    if (cut == 0) return;            /* 相对文件名，交给当前目录 */
-
-    for (size_t i = 1; i <= cut; ++i) {
-        char c = buf[i];
-        if (c != '/' && c != '\\' && c != '\0') continue;
-        buf[i] = '\0';
-        QTTS_MKDIR(buf);
-        buf[i] = c;
-    }
+    qtts_path_ensure_parent(path);
 }
 
 /* ---------------------------------------------------------- chat template */
@@ -524,6 +522,9 @@ void qtts_pipeline_release_caches(void)
     if (st != QTTS_OK) {
         fprintf(stderr, "[qtts_pipeline] 读取参考音频失败 (%s): %s\n",
                 wav_path, qtts_status_name(st));
+        pipeline_set_error("read reference audio %s: %s", wav_path,
+                           st == QTTS_E_IO ? qtts_path_last_error()
+                                           : qtts_status_name(st));
         return st;
     }
 
@@ -589,6 +590,9 @@ static qtts_status_t extract_speaker_embed(qtts_model_t* model, qtts_gpu_t* gpu,
     if (st != QTTS_OK) {
         fprintf(stderr, "[qtts_pipeline] 读取参考音频失败 (%s): %s\n",
                 wav_path, qtts_status_name(st));
+        pipeline_set_error("read reference audio %s: %s", wav_path,
+                           st == QTTS_E_IO ? qtts_path_last_error()
+                                           : qtts_status_name(st));
         return st;
     }
 
@@ -628,6 +632,7 @@ qtts_status_t qtts_capture_prompt(qtts_model_t* model, qtts_gpu_t* gpu,
                                   const char* ref_audio_path, const char* out_path)
 {
     if (!model || !gpu || !ref_audio_path || !out_path) return QTTS_E_INVALID_ARG;
+    pipeline_clear_error();
     const qtts_model_cfg_t* cfg = qtts_model_config(model);
     const int dim = cfg->speaker_enc_dim > 0 ? cfg->speaker_enc_dim : 2048;
     if (dim > 4096) return QTTS_E_MODEL;
@@ -656,6 +661,7 @@ qtts_status_t qtts_generate_clone(qtts_model_t* model, qtts_vocoder_t* voc,
 {
     if (!model || !voc || !gpu || !req || !out) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
+    pipeline_clear_error();
 
     /* 固化 prompt 路径：直接加载 ref_code + x-vector，跳过 codec/speaker encoder。
      * ref_text 仍必填（ICL prompt 的文本段由它在合成时分词）。 */
@@ -669,6 +675,8 @@ qtts_status_t qtts_generate_clone(qtts_model_t* model, qtts_vocoder_t* voc,
         if (ps != QTTS_OK) {
             fprintf(stderr, "[qtts_pipeline] 加载 prompt 失败 (%s): %s\n",
                     req->prompt_file, qtts_prompt_last_error());
+            pipeline_set_error("load prompt %s: %s", req->prompt_file,
+                               qtts_prompt_last_error());
             return ps;
         }
         int* ref_ids = (int*)malloc(768 * sizeof(int));
@@ -780,8 +788,11 @@ qtts_status_t qtts_write_wav(const char* path, const qtts_audio_t* audio)
 {
     if (!path || !audio || !audio->samples || audio->count == 0) return QTTS_E_INVALID_ARG;
     ensure_parent_dir(path);
-    FILE* f = fopen(path, "wb");
-    if (!f) return QTTS_E_IO;
+    FILE* f = qtts_path_fopen(path, "wb");
+    if (!f) {
+        pipeline_set_error("%s", qtts_path_last_error());
+        return QTTS_E_IO;
+    }
 
     uint32_t data_bytes = (uint32_t)(audio->count * 2u);
     fwrite("RIFF", 1, 4, f);
@@ -808,6 +819,11 @@ qtts_status_t qtts_write_wav(const char* path, const qtts_audio_t* audio)
         int16_t s = (int16_t)(v * 32767.0f);
         write_u16_le(f, (uint16_t)s);
     }
-    fclose(f);
+    int failed = ferror(f);
+    if (fclose(f) != 0) failed = 1;
+    if (failed) {
+        pipeline_set_error("cannot finish writing %s", path);
+        return QTTS_E_IO;
+    }
     return QTTS_OK;
 }

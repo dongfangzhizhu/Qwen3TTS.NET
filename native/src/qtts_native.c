@@ -23,6 +23,20 @@ static void set_error(const char* message)
     snprintf(g_last_error, sizeof(g_last_error), "%s", message ? message : "");
 }
 
+/* 生成失败：状态码 + pipeline 记下的可读细节（哪个路径打不开、Win32 错误码）。
+ * 只报 "EIO" 对用户毫无价值，必须把细节带出来。 */
+static void set_generate_error(const char* what, qtts_status_t st)
+{
+    const char* detail = qtts_pipeline_last_error();
+    if (detail && detail[0]) {
+        snprintf(g_last_error, sizeof(g_last_error), "%s: %s (%s)",
+                 what, qtts_status_name(st), detail);
+    } else {
+        snprintf(g_last_error, sizeof(g_last_error), "%s: %s",
+                 what, qtts_status_name(st));
+    }
+}
+
 static const char* dup_string(const char* s)
 {
     if (!s) return NULL;
@@ -296,7 +310,7 @@ int qtts_synthesize(QttsHandle* handle, const char* request_json, const char* ou
     st = run_generate(handle, &req, &audio);
     cJSON_Delete(root);
     if (st != QTTS_OK) {
-        snprintf(g_last_error, sizeof(g_last_error), "generation failed: %s", qtts_status_name(st));
+        set_generate_error("generation failed", st);
         return st;
     }
 
@@ -348,8 +362,7 @@ int qtts_synthesize_stream(QttsHandle* handle, const char* request_json,
     st = run_generate(handle, &req, &audio);
     cJSON_Delete(root);
     if (st != QTTS_OK) {
-        snprintf(g_last_error, sizeof(g_last_error), "stream generation failed: %s",
-                 qtts_status_name(st));
+        set_generate_error("stream generation failed", st);
     }
     return st;
 }

@@ -8,6 +8,7 @@
 #include "qtts.h"
 
 #include "../src/cJSON.h"
+#include "qtts_path.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -138,7 +139,7 @@ int qtts_bpe_encode(const char* utf8, int* out, int cap)
 
     char path[1024];
     snprintf(path, sizeof(path), "%s/vocab.json", dir);
-    FILE* f = fopen(path, "rb");
+    FILE* f = qtts_path_fopen(path, "rb");
     if (!f) return 0;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
     long size = ftell(f);
@@ -174,7 +175,7 @@ int qtts_bpe_encode(const char* utf8, int* out, int cap)
 
     /* BPE: load merges.txt, merge lowest-rank adjacent pair repeatedly. */
     snprintf(path, sizeof(path), "%s/merges.txt", dir);
-    f = fopen(path, "r");
+    f = qtts_path_fopen(path, "r");
     if (f) {
         hash_map ranks;
         map_init(&ranks);

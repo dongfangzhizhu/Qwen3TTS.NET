@@ -1,5 +1,6 @@
 /* config.json parser for Qwen3-TTS. Uses vendored cJSON. */
 #include "qtts.h"
+#include "qtts_path.h"
 #include "cJSON.h"
 
 #include <stdio.h>
@@ -52,7 +53,7 @@ qtts_status_t qtts_config_load(qtts_model_cfg_t* out, const char* config_json_pa
     if (!out || !config_json_path) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
 
-    FILE* f = fopen(config_json_path, "rb");
+    FILE* f = qtts_path_fopen(config_json_path, "rb");
     if (!f) return QTTS_E_IO;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return QTTS_E_IO; }
     long size = ftell(f);

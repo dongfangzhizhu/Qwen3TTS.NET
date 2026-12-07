@@ -1,17 +1,10 @@
 /* ICL prompt 二进制读写（纯 host C，见 qtts_prompt.h）。 */
 #include "qtts_prompt.h"
+#include "qtts_path.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#ifdef _WIN32
-#include <direct.h>
-#define QTTS_PROMPT_MKDIR(p) _mkdir(p)
-#else
-#include <sys/stat.h>
-#define QTTS_PROMPT_MKDIR(p) mkdir((p), 0777)
-#endif
 
 static char g_prompt_error[512] = "";
 
@@ -55,24 +48,11 @@ static float get_f32(const unsigned char* p)
     return v;
 }
 
-static void ensure_parent_dir(const char* path)
+static void set_prompt_error_msg(const char* prefix)
 {
-    char buf[1024];
-    size_t n = strlen(path);
-    if (n == 0 || n >= sizeof(buf)) return;
-    memcpy(buf, path, n + 1);
-    size_t cut = 0;
-    for (size_t i = 0; i < n; ++i) {
-        if (buf[i] == '/' || buf[i] == '\\') cut = i;
-    }
-    if (cut == 0) return;
-    for (size_t i = 1; i <= cut; ++i) {
-        char c = buf[i];
-        if (c != '/' && c != '\\' && c != '\0') continue;
-        buf[i] = '\0';
-        QTTS_PROMPT_MKDIR(buf);
-        buf[i] = c;
-    }
+    /* 路径层已经写好含路径与系统错误码的原因，直接拼前缀即可。 */
+    snprintf(g_prompt_error, sizeof(g_prompt_error), "%s: %s",
+             prefix, qtts_path_last_error());
 }
 
 qtts_status_t qtts_prompt_save(const char* path,
@@ -100,17 +80,23 @@ qtts_status_t qtts_prompt_save(const char* path,
     unsigned char* xb = buf + 24 + n_codes * 4;
     for (int i = 0; i < xvec_dim; ++i) put_f32(xb + (size_t)i * 4, xvec[i]);
 
-    ensure_parent_dir(path);
-    FILE* f = fopen(path, "wb");
+    qtts_path_ensure_parent(path);
+    FILE* f = qtts_path_fopen(path, "wb");
     if (!f) {
         free(buf);
-        snprintf(g_prompt_error, sizeof(g_prompt_error), "prompt save: cannot write %s", path);
+        set_prompt_error_msg("prompt save: cannot write");
         return QTTS_E_IO;
     }
     size_t written = fwrite(buf, 1, total, f);
+    if (fflush(f) != 0 || written != total) {
+        fclose(f);
+        free(buf);
+        snprintf(g_prompt_error, sizeof(g_prompt_error),
+                 "prompt save: short write to %s (%zu / %zu bytes)", path, written, total);
+        return QTTS_E_IO;
+    }
     fclose(f);
     free(buf);
-    if (written != total) { set_prompt_error("prompt save: short write"); return QTTS_E_IO; }
     return QTTS_OK;
 }
 
@@ -123,19 +109,26 @@ qtts_status_t qtts_prompt_load(const char* path, qtts_prompt_t* out)
     }
     memset(out, 0, sizeof(*out));
 
-    FILE* f = fopen(path, "rb");
+    FILE* f = qtts_path_fopen(path, "rb");
     if (!f) {
-        snprintf(g_prompt_error, sizeof(g_prompt_error), "prompt load: cannot read %s", path);
+        set_prompt_error_msg("prompt load: cannot read");
         return QTTS_E_IO;
     }
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); set_prompt_error("prompt load: seek failed"); return QTTS_E_IO; }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        snprintf(g_prompt_error, sizeof(g_prompt_error), "prompt load: seek failed on %s", path);
+        return QTTS_E_IO;
+    }
     long size = ftell(f);
     if (size < 24) { fclose(f); set_prompt_error("prompt load: file too small"); return QTTS_E_PARSE; }
     rewind(f);
     unsigned char* buf = (unsigned char*)malloc((size_t)size);
     if (!buf) { fclose(f); set_prompt_error("prompt load: out of memory"); return QTTS_E_OOM; }
     if (fread(buf, 1, (size_t)size, f) != (size_t)size) {
-        free(buf); fclose(f); set_prompt_error("prompt load: short read"); return QTTS_E_IO;
+        free(buf); fclose(f);
+        snprintf(g_prompt_error, sizeof(g_prompt_error),
+                 "prompt load: short read from %s", path);
+        return QTTS_E_IO;
     }
     fclose(f);
 

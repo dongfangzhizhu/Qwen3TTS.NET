@@ -260,6 +260,12 @@ void qtts_pipeline_last_stats(int* out_frames, int* out_hit_eos);
  * 因此 qtts_destroy 必须调用本函数，让每次 handle 重建都回到同一起点。 */
 void qtts_pipeline_release_caches(void);
 
+/* 上一次 pipeline 失败的可读原因（含具体路径与系统错误码）。
+ * native 层只把状态码拼进 qtts_last_error（如 "generation failed: EIO"），
+ * 该码本身无法指导排查；这里补充"哪个文件打不开、为什么打不开"。
+ * 成功调用时清空。 */
+const char* qtts_pipeline_last_error(void);
+
 /* WAV encoding (host side, 16-bit PCM). */
 qtts_status_t qtts_write_wav(const char* path, const qtts_audio_t* audio);
 

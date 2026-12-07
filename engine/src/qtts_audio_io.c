@@ -8,6 +8,7 @@
  * 因此边界外插自动衰减、不会引入增益漂移。24 kHz 输入直接透传，不经过滤波器。
  */
 #include "qtts.h"
+#include "qtts_path.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -36,7 +37,7 @@ qtts_status_t qtts_wav_read(const char* path, qtts_audio_t* out)
     if (!path || !out) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
 
-    FILE* f = fopen(path, "rb");
+    FILE* f = qtts_path_fopen(path, "rb");
     if (!f) return QTTS_E_IO;
 
     unsigned char hdr[12];

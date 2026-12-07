@@ -3,6 +3,7 @@
  * Only reads the JSON header and maps the data block; no full-file copy.
  */
 #include "qtts.h"
+#include "qtts_path.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -249,7 +250,7 @@ static int parse_tensor(cursor_t* c, qtts_tensor_meta_t* meta)
 qtts_status_t qtts_safetensors_open(qtts_safetensors_t* out, const char* path)
 {
     memset(out, 0, sizeof(*out));
-    FILE* f = fopen(path, "rb");
+    FILE* f = qtts_path_fopen(path, "rb");
     if (!f) return QTTS_E_IO;
 
     uint64_t header_len = 0;
@@ -308,10 +309,22 @@ qtts_status_t qtts_safetensors_open(qtts_safetensors_t* out, const char* path)
     out->data_size = total;
 
 #if defined(_WIN32)
-    HANDLE fh = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
-                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    /* 模型目录也可能落在中文路径下，必须走 CreateFileW（CreateFileA 是 ANSI，
+     * 和 fopen 一样会把 UTF-8 路径按 GBK 误解，甚至吞掉分隔符）。 */
+    HANDLE fh = INVALID_HANDLE_VALUE;
+    {
+        int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+        if (n > 0) {
+            wchar_t* wp = (wchar_t*)malloc((size_t)n * sizeof(wchar_t));
+            if (wp && MultiByteToWideChar(CP_UTF8, 0, path, -1, wp, n) > 0) {
+                fh = CreateFileW(wp, GENERIC_READ, FILE_SHARE_READ, NULL,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            }
+            free(wp);
+        }
+    }
     if (fh == INVALID_HANDLE_VALUE) { free(items); memset(out, 0, sizeof(*out)); return QTTS_E_IO; }
-    HANDLE map = CreateFileMappingA(fh, NULL, PAGE_READONLY, 0, 0, NULL);
+    HANDLE map = CreateFileMappingW(fh, NULL, PAGE_READONLY, 0, 0, NULL);
     if (!map) { CloseHandle(fh); free(items); memset(out, 0, sizeof(*out)); return QTTS_E_IO; }
     unsigned char* base = (unsigned char*)MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
     CloseHandle(map);

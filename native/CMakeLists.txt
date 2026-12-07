@@ -39,6 +39,7 @@ endif()
 # ---------------------------------------------------------------- engine
 set(QTTS_ENGINE_C
     ../engine/src/cJSON.c
+    ../engine/src/qtts_path.c
     ../engine/src/qtts_safetensors.c
     ../engine/src/qtts_config.c
     ../engine/src/qtts_model.c
@@ -262,6 +263,21 @@ if(QTTS_BUILD_TESTS)
       ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(qtts_dtype_test PRIVATE Qwen3TTSNative)
   set_target_properties(qtts_dtype_test PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_DEBUG "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
+
+  # UTF-8 路径：中文/空格目录下 .qprompt 与 WAV 必须能落盘并读回。
+  add_executable(qtts_path_test tests/qtts_path_test.c)
+  if(MSVC)
+    target_compile_options(qtts_path_test PRIVATE ${QTTS_UTF8_OPTS})
+  endif()
+  target_include_directories(qtts_path_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src)
+  target_link_libraries(qtts_path_test PRIVATE qtts_engine)
+  set_target_properties(qtts_path_test PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_DEBUG "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
