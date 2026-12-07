@@ -112,15 +112,17 @@ Judged against the reference CLI (`build_parser()` in `faster_qwen3_tts/cli.py`)
 | ICL mode (semantic tokens) | `clone` default | **No** | requires the codec encoder in `speech_tokenizer` |
 | Streaming | `--streaming --chunk-size` | **No** | requires a segmented vocoder |
 | Incremental text input | `--no-non-streaming-mode` | **No** | full prefill only |
-| Resident server | `serve` (stdin protocol) | Yes, WebUI | HTTP, not stdin |
-| Speaker list | `--list-speakers` | Yes | `/api/catalog` -> `speakers` |
+| Resident server | `serve` (stdin protocol) | Yes | CLI `serve` (JSON lines) plus the HTTP WebUI |
+| Speaker list | `--list-speakers` | Yes | `/api/catalog` -> `speakers`, CLI `list` |
 | Greedy decoding | `--greedy` | Yes | `temperature <= 0` |
-| Sampling controls | `--temperature --top-k --repetition-penalty` | Yes | plus `top_p` and `seed` |
+| Sampling controls | `--temperature --top-k --repetition-penalty` | Yes | plus `top_p`, `seed`, `min_new_tokens`, `subtalker_*` |
 | Frame limit | `--max-new-tokens` (2048) | Yes | |
 | Multilingual | `--language` | Yes | table from `codec_language_id` in `config.json` |
 | Device selection | `--device cuda/cpu` | **No** | CUDA only |
-| Weight dtype | `--dtype bf16/fp16/fp32` | Partial | BF16 resident / FP32 compute; `QTTS_WEIGHT_F32=1` for A/B |
+| Weight dtype | `--dtype bf16/fp16/fp32` | Yes | `dtype` at create time or `QWEN3TTS_DTYPE`; compute stays FP32 |
 | WAV output | `--output` | Yes | 24 kHz / mono / 16-bit |
+| Multiple voice-design candidates | Studio WebUI (1-5) | Yes | `/api/design/candidates`, audition before saving |
+| Per-line batch synthesis | Studio WebUI | Yes | `/api/tts/batch`, `/api/reuse/speak/batch`, CLI |
 
 In short: **custom, design and clone (x-vector) are complete; streaming and ICL are not.**
 
@@ -317,10 +319,12 @@ Parent directories of the output WAV are created automatically.
 | `QWEN3TTS_MODEL_ROOT` | .NET | root containing `Qwen3-TTS-12Hz-*` directories |
 | `QWEN3TTS_MODEL_KEY` | .NET | `custom_voice` / `voice_design` / `base` / `custom_voice_small` / `base_small` |
 | `QWEN3TTS_DEVICE` | .NET | CUDA device index, default 0 |
+| `QWEN3TTS_DTYPE` | .NET | weight residency `bf16` (default) / `fp16` / `fp32` |
 | `QWEN3TTS_OUTPUT` | .NET | output directory for audio and character profiles |
 | `QWEN3TTS_CUDA_BIN` | .NET | CUDA runtime DLL directory (auto-detected by default; preloads cublas on Windows) |
 | `QWEN3TTS_NATIVE_LIB` | .NET | explicit native library path |
-| `QTTS_WEIGHT_F32` | engine, debug | `=1` keeps weights in FP32 for FP32/BF16 token A/B comparison |
+| `QTTS_WEIGHT_DTYPE` | engine | `bf16` / `fp16` / `fp32` residency when no explicit config is given |
+| `QTTS_WEIGHT_F32` | engine, compat | `=1` is equivalent to `QTTS_WEIGHT_DTYPE=fp32` |
 | `QTTS_PROFILE_TIME` | engine, debug | `=1` prints frame-loop and vocoder timings |
 | `QTTS_DUMP_CODES` | engine, debug | path to dump the generated codec token sequence |
 | `QTTS_DUMP_LOGITS` / `QTTS_DUMP_PAST` | engine, debug | dump post-prefill logits / hidden states |
@@ -340,7 +344,10 @@ python .parity_codes.py "文本" Chinese serena custom_voice     # native vs tor
   1.000000 (2.0e-05), logits 1.000000 (2.3e-05).
 - Voice cloning: x-vector cosine **0.9896** against the reference audio (unrelated female
   0.9294, unrelated male 0.9666); 44.1 kHz input through the resampler gives **0.9914**.
-- `dotnet test`: 3/3 passed.
+- `dotnet test`: 20/20 passed.
+- Feature tests added: `qtts_subtalker_test` (independent predictor sampling),
+  `qtts_min_tokens_test` (no early EOS), `qtts_dtype_test` (three residency dtypes),
+  `samples/Qwen3TTS.BatchSmoke` (end-to-end per-line batch).
 
 The offline parity scripts are development tools and are not distributed in the repository
 (they need a Python environment with `torch` and `safetensors`): `.ref_talker.py`,

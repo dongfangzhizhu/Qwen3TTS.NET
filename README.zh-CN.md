@@ -109,15 +109,17 @@ create 1.66s   synthesize wall=1.629s   dur=6.240s   RTF=0.261
 | ICL 模式（参考音频语义 token） | `clone` 默认模式 | ⛔ 未实现 | 需要 codec **encoder**，权重在 `speech_tokenizer` |
 | 流式生成 | `--streaming --chunk-size` | ⛔ 未实现 | 需分段 vocoder |
 | 逐步喂文本 | `--no-non-streaming-mode` | ⛔ 固定全量 prefill | |
-| 常驻服务 | `serve`（stdin 协议） | ✅ WebUI 常驻 | HTTP 接口，非 stdin |
-| 音色列表 | `--list-speakers` | ✅ `/api/catalog` 的 `speakers` | |
+| 常驻服务 | `serve`（stdin 协议） | ✅ CLI `serve` + WebUI | CLI 逐行 JSON 协议；WebUI 为 HTTP 接口 |
+| 音色列表 | `--list-speakers` | ✅ `/api/catalog` 的 `speakers` / CLI `list` | |
 | greedy | `--greedy` | ✅ `temperature<=0` | |
-| 采样参数 | `--temperature --top-k --repetition-penalty` | ✅ 同 | 另加 `top_p` / `seed` |
+| 采样参数 | `--temperature --top-k --repetition-penalty` | ✅ 同 | 另加 `top_p` / `seed` / `min_new_tokens` / `subtalker_*` |
 | 最大帧数 | `--max-new-tokens`（默认 2048） | ✅ 同 | |
 | 多语言 | `--language` | ✅ | 语言表来自 `config.json` 的 `codec_language_id` |
 | 设备选择 | `--device cuda/cpu` | ⛔ 仅 CUDA | |
-| 权重精度 | `--dtype bf16/fp16/fp32` | ⚠️ BF16 驻留 + FP32 计算 | 可用 `QTTS_WEIGHT_F32=1` 退回 FP32 驻留做对拍 |
+| 权重精度 | `--dtype bf16/fp16/fp32` | ✅ 同 | 创建引擎时传 `dtype` 或设 `QWEN3TTS_DTYPE`；计算始终 FP32 |
 | 输出 WAV | `--output` | ✅ | 24 kHz / mono / 16-bit |
+| 多候选音色设计 | Studio WebUI 候选 1–5 | ✅ `/api/design/candidates` | 前端可试听并选用后再固化为角色 |
+| 按行批量合成 | Studio 每句一个 WAV | ✅ `/api/tts/batch`、`/api/reuse/speak/batch`、CLI | |
 
 一句话结论：**custom / design / clone(x-vector) 三条主线已迁移完成；streaming 与 ICL 未迁移。**
 
@@ -306,10 +308,12 @@ Windows 路径拼进 JSON 时必须转义反斜杠（`\\`）——`qtts_smoke` �
 | `QWEN3TTS_MODEL_ROOT` | .NET | 含 `Qwen3-TTS-12Hz-*` 子目录的模型根目录 |
 | `QWEN3TTS_MODEL_KEY` | .NET | `custom_voice` / `voice_design` / `base` / `custom_voice_small` / `base_small` |
 | `QWEN3TTS_DEVICE` | .NET | CUDA 设备序号，默认 0 |
+| `QWEN3TTS_DTYPE` | .NET | 权重驻留精度 `bf16`（默认）/ `fp16` / `fp32` |
 | `QWEN3TTS_OUTPUT` | .NET | 音频与角色档案落盘目录 |
 | `QWEN3TTS_CUDA_BIN` | .NET | CUDA 运行时 DLL 目录（默认自动探测；Windows 下用于预加载 cublas） |
 | `QWEN3TTS_NATIVE_LIB` | .NET | 直接指定 native 库路径 |
-| `QTTS_WEIGHT_F32` | 引擎（调试） | `=1` 时权重退回 FP32 驻留，用于 FP32/BF16 逐 token 对拍 |
+| `QTTS_WEIGHT_DTYPE` | 引擎 | `bf16` / `fp16` / `fp32` 驻留精度（未显式配置时生效） |
+| `QTTS_WEIGHT_F32` | 引擎（兼容） | `=1` 等价于 `QTTS_WEIGHT_DTYPE=fp32` |
 | `QTTS_PROFILE_TIME` | 引擎（调试） | `=1` 时打印帧循环与声码器耗时 |
 | `QTTS_DUMP_CODES` | 引擎（调试） | 指定路径，落盘本次生成的 codec token 序列 |
 | `QTTS_DUMP_LOGITS` / `QTTS_DUMP_PAST` | 引擎（调试） | 落盘 prefill 后 logits / 隐状态 |
@@ -329,7 +333,9 @@ python .parity_codes.py "文本" Chinese serena custom_voice     # native vs tor
   past hidden 1.000000（2.0e-05）、logits 1.000000（2.3e-05）。
 - 音色复制：参考音频与输出音频的 x-vector 余弦 **0.9896**（无关女声 0.9294、无关男声 0.9666）；
   44.1 kHz 参考走重采样分支后余弦 **0.9914**。
-- `dotnet test`：3/3 通过。
+- `dotnet test`：20/20 通过。
+- 新增功能测试：`qtts_subtalker_test`（predictor 采样独立性）、`qtts_min_tokens_test`（前 N 帧禁 EOS）、
+  `qtts_dtype_test`（三种驻留精度）、`samples/Qwen3TTS.BatchSmoke`（逐句批量端到端）。
 
 `.parity_codes.py` 等离线校验脚本属于开发工具，**不随仓库分发**
 （依赖 `torch` 与 `safetensors` 的 Python 环境）。清单：
