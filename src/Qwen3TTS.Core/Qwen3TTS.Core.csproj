@@ -43,6 +43,8 @@
     <None Include="$(RepoRoot)artifacts/native/Linux-x86_64/libQwen3TTSNative.so"
           Condition="Exists('$(RepoRoot)artifacts/native/Linux-x86_64/libQwen3TTSNative.so')"
           Pack="true" PackagePath="runtimes/linux-x64/native/" Visible="false" />
+    <!-- README.md 是英文默认版（PackageReadmeFile 指向它），中文版随包分发。 -->
     <None Include="$(RepoRoot)README.md" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="$(RepoRoot)README.zh-CN.md" Pack="true" PackagePath="/" Visible="false" />
   </ItemGroup>
 </Project>

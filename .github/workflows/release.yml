@@ -162,6 +162,8 @@ jobs:
               print(n)
 
           required = [
+              'README.md',
+              'README.zh-CN.md',
               'runtimes/win-x64/native/Qwen3TTSNative.dll',
               'runtimes/linux-x64/native/libQwen3TTSNative.so',
               'lib/net10.0/Qwen3TTS.Core.dll',
