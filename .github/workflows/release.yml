@@ -92,10 +92,32 @@ jobs:
         shell: powershell
         run: ./${{ matrix.script }} -Clean
 
+      - name: Show Linux build environment
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          echo "cmake : $(cmake --version | head -1)"
+          echo "gcc   : $(gcc --version | head -1)"
+          echo "nvcc  : $(command -v nvcc || echo '(not found)')"
+          nvcc --version 2>/dev/null | tail -2 || true
+          echo "CUDA_PATH=${CUDA_PATH:-<unset>}"
+
+      # 失败时必须把真实报错打进 annotation：公开仓库的 job 日志要 admin 才能下载，
+      # 光看 "exit code 2" 根本无法定位（_putenv_s 那次就是这么卡的）。
       - name: Build native (Linux)
         if: runner.os == 'Linux'
         shell: bash
-        run: bash ./${{ matrix.script }}
+        run: |
+          set -o pipefail
+          bash ./${{ matrix.script }} 2>&1 | tee /tmp/native-build.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::Linux native build failed (exit $rc)"
+            tail -n 40 /tmp/native-build.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::$line"
+            done
+            exit "$rc"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
