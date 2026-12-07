@@ -46,6 +46,7 @@ set(QTTS_ENGINE_C
     ../engine/src/qtts_mel.c
     ../engine/src/qtts_audio_io.c
     ../engine/src/qtts_vocoder.c
+    ../engine/src/qtts_stream.c
     ../engine/src/qtts_pipeline.c)
 set(QTTS_ENGINE_CUDA
     ../engine/src/qtts_gpu.cu
@@ -200,6 +201,21 @@ if(QTTS_BUILD_TESTS)
       ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src)
   target_link_libraries(qtts_icl_prompt_test PRIVATE qtts_engine)
   set_target_properties(qtts_icl_prompt_test PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_DEBUG "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
+
+  # 流式声码器分块对拍：native chunk 输出与 Python golden 逐元素比对。
+  add_executable(qtts_stream_test tests/qtts_stream_test.c)
+  if(MSVC)
+    target_compile_options(qtts_stream_test PRIVATE ${QTTS_UTF8_OPTS})
+  endif()
+  target_include_directories(qtts_stream_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src)
+  target_link_libraries(qtts_stream_test PRIVATE qtts_engine)
+  set_target_properties(qtts_stream_test PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_DEBUG "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
