@@ -133,7 +133,11 @@ native 增量吐出与已验证的分块解码器逐样本完全一致。
 角色固化把 ICL prompt（ref_code + x-vector）保存为 native 小端 `.qprompt`（对应上游 `prompt.pt`）。
 `characters/<名称>/` 下含 `character.json`、`reference.wav`、`prompt.qprompt`；合成时直接加载 prompt，
 跳过 codec/speaker encoder。native 测试确认固化 prompt 与直接用参考音频编码产出的音频逐字节一致（零差异）。
-旧的扁平 `characters/<名称>.json` 仍可读取。
+
+**「音色设计」保存即固化**：`POST /api/characters` 带 `sampleUrl` + `sampleText` 时，会把选中的候选样音
+复制成 `reference.wav` 并提取 `prompt.qprompt`（`refText` 取试听文本），同名保存按覆盖处理——
+只有元数据、没有参考音频的角色无法复用，前端会标注「未固化，不可复用」。
+旧的扁平 `characters/<名称>.json` 仍可读取，但只能给档案元信息，复用时会提示重新固化。
 
 ---
 
@@ -351,10 +355,12 @@ python .parity_codes.py "文本" Chinese serena custom_voice     # native vs tor
   44.1 kHz 参考走重采样分支后余弦 **0.9914**。
 - ICL codec encoder 逐层对拍 maxdiff < 1e-3、ref_code **608 个 token 全部一致**；
   ICL prompt 逐元素对拍 maxdiff 5.96e-08（62 × 2048 全部一致）。
-- `dotnet test`：23/23 通过。
+- `dotnet test`：32/32 通过。
 - 新增功能测试：`qtts_subtalker_test`（predictor 采样独立性）、`qtts_min_tokens_test`（前 N 帧禁 EOS）、
   `qtts_dtype_test`（三种驻留精度）、`qtts_codec_test`（Mimi encoder 逐层 + codes 对拍）、
   `qtts_icl_prompt_test` + `scripts/verify_icl_prompt.py`（ICL prompt 逐元素对拍）、
+  `qtts_prompt_test`（.qprompt round-trip + 音色一致性）、
+  `qtts_repeat_test`（同 handle 逐字节可复现 + 帧数/EOS 统计与音频长度自洽 + 截断信号）、
   `scripts/smoke_icl.py`（ICL 端到端）、`samples/Qwen3TTS.BatchSmoke`（逐句批量端到端）。
 
 `.parity_codes.py` 等离线校验脚本属于开发工具，**不随仓库分发**
@@ -385,8 +391,14 @@ WSL 里 .NET 在 `/opt/dotnet`，apphost 找不到运行时时用 `DOTNET_ROOT=/
 
 - **Base 模型只用于音色复制。** 用 Base + 无 speaker 做纯文本 TTS，prompt 缺 codec 语义提示，
   实测会出现长时间前导静音——这是上游设计。纯文本请用 CustomVoice 或 VoiceDesign。
-- **streaming 未迁移**，见[功能对照](#功能对照)。ICL 已完成；ICL 模式请传短且少标点的 `ref_text`——
+- **streaming 已实现**，见[功能对照](#功能对照)。ICL 模式请传短且少标点的 `ref_text`——
   长文本带全角标点可能让 greedy 解码跑到帧数上限（属文本前端问题）。
+  跑满 `max_new_tokens` 而没有 EOS 时，引擎会在 stderr 告警，并把
+  `truncated=true` / `frames=N` 放进返回结果（C ABI `qtts_last_stats()`），
+  WebUI 会直接标红提示——这类音频通常就是"停不下来的乱码"，不要当正常结果用。
+- **跨进程/跨引擎重建不做逐字节复现。** 同一 handle 内同 seed 同参考音频逐字节一致；
+  但重建 handle 后 cuBLAS 求和顺序随显存布局变化，1 ulp 差异会让采样分叉，
+  属数值非确定性（`qtts_repeat_test` 有对应断言与 INFO 输出）。
 - **仅 CUDA**，无 CPU 后端（`qtts_gpu_stub.c` 只保证 C ABI 链路可编译，不产生音频）。
 - **首次调用慢，稳态快。** 换新 DLL 后第一个进程里 `qtts_create` 观测到 48.9 s / 57.3 s，
   同一进程内再调 1.66 s、跨进程再启也回到 1.5~1.7 s。判断是 3.4 GB 权重的冷读盘

@@ -30,6 +30,15 @@
 
 剩余优先项：#3 CPU 后端仍不建议投入。ICL、#2 streaming、#10 角色 prompt 持久化均已全部完成。
 
+## 缺陷修复（2026-12-07 第二轮）
+
+| 现象 | 根因 | 修复 |
+|---|---|---|
+| 音色设计保存成功，复用时报「角色不存在」 | ① 设计保存走 `POST /api/characters` 只写 `character.json`，没有 `reference.wav`/`prompt.qprompt`；② `/api/reuse/speak` 用 `ListCharacters()`（含旧版扁平 `characters/<name>.json`）校验存在性，而 `SynthesizeWithCharacterAsync` 只认目录格式，旧档案必然落到「角色不存在」 | `POST /api/characters` 带样音时**强制固化**（复制样音为 `reference.wav` + `qtts_save_prompt` 生成 `prompt.qprompt`，`refText` 取试听文本），同名保存改为覆盖；新增 `TryResolveCharacter` 统一解析「目录优先、旧扁平兼容」；旧档案与只存元数据的角色返回可操作提示而非「角色不存在」；前端改用后端返回的实际角色名并标注「未固化，不可复用」 |
+| 复刻音色偶发「乱的音频」，难以复现 | ① 生成没命中 EOS 时静默跑满 `max_new_tokens`（1024 帧 ≈ 82 s 的连续乱码）；② `speaker/codec encoder` 缓存在进程级静态变量里，`qtts_destroy` 不释放，重建 handle 后显存布局与首次不同；③ 模型切换先建新引擎再销毁旧引擎，峰值显存翻倍 | 新增 `qtts_last_stats()`（帧数 + `hit_eos`），`.NET AudioInfo.Truncated/Frames` 全链路透出，WebUI 对截断结果直接标红提示；`qtts_destroy` 调 `qtts_pipeline_release_caches()` 释放编码器缓存；`SwitchModelLocked` 改为先销毁再装载（失败回滚旧模型）；WAV 写入与 `ToPcm16` 对 NaN/Inf 静音，避免数值发散变成爆音；复刻页填了逐字稿即走 ICL（x-vector 单独复刻在 Base 上不稳） |
+
+验证：`qtts_repeat_test`（同 handle 逐字节一致 + 帧数/EOS 与 WAV 长度自洽 + greedy 截断信号）、Web 端到端（设计 → 保存 `frozen_audio=true` → 复用 2.8 s / `frames=34` / 未截断 → 批量 2 句 → 旧档案给可操作提示 → 覆盖保存成功）、CLI `speak`/`character --rebuild`、单元测试 32/32。
+
 ## 清单
 
 | # | 缺失能力 | 上游依据 | 当前状态 | 难度 | 关键工作与风险 |

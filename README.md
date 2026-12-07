@@ -138,9 +138,15 @@ bit-exact against the verified chunk decoder.
 Characters persist the ICL prompt as a native little-endian `.qprompt` (ref_code +
 x-vector), the equivalent of upstream `prompt.pt`. `characters/<name>/` holds
 `character.json`, `reference.wav` and `prompt.qprompt`; synthesis loads the prompt
-directly and skips the codec/speaker encoders. Native tests confirm固化 prompt and
+directly and skips the codec/speaker encoders. Native tests confirm that a frozen prompt and
 direct reference-audio encoding produce bit-identical audio (0 differing bytes).
-Legacy flat `characters/<name>.json` profiles remain readable.
+
+**Saving a designed voice freezes it.** `POST /api/characters` with `sampleUrl` + `sampleText`
+copies the selected candidate to `reference.wav` and extracts `prompt.qprompt` (`refText` = the
+sample text); saving under an existing name overwrites it. A metadata-only profile (no reference
+audio) cannot be reused and the UI marks it "not frozen". Legacy flat
+`characters/<name>.json` profiles remain readable but only carry metadata — reuse tells you to
+re-freeze them.
 
 ---
 
@@ -364,12 +370,14 @@ python .parity_codes.py "文本" Chinese serena custom_voice     # native vs tor
   1.000000 (2.0e-05), logits 1.000000 (2.3e-05).
 - Voice cloning: x-vector cosine **0.9896** against the reference audio (unrelated female
   0.9294, unrelated male 0.9666); 44.1 kHz input through the resampler gives **0.9914**.
-- `dotnet test`: 23/23 passed.
+- `dotnet test`: 32/32 passed.
 - Feature tests added: `qtts_subtalker_test` (independent predictor sampling),
   `qtts_min_tokens_test` (no early EOS), `qtts_dtype_test` (three residency dtypes),
   `qtts_codec_test` (Mimi encoder layer-wise + codes parity),
   `qtts_icl_prompt_test` + `scripts/verify_icl_prompt.py` (ICL prompt element-wise, maxdiff
-  5.96e-08), `scripts/smoke_icl.py` (end-to-end ICL), `samples/Qwen3TTS.BatchSmoke`
+  5.96e-08), `qtts_prompt_test` (.qprompt round-trip + voice parity),
+  `qtts_repeat_test` (in-handle bit-exactness, frame/EOS stats vs audio length, truncation
+  signal), `scripts/smoke_icl.py` (end-to-end ICL), `samples/Qwen3TTS.BatchSmoke`
   (end-to-end per-line batch).
 
 The offline parity scripts are development tools and are not distributed in the repository
@@ -401,9 +409,16 @@ the apphost cannot find the runtime.
 - **Base is for cloning only.** Base + no speaker produces long leading silence because the
   prompt has no codec semantic hint — this is upstream behaviour. Use CustomVoice or
   VoiceDesign for plain TTS.
-- **Streaming is not implemented** — see [Feature parity](#feature-parity). ICL is complete;
-  in ICL mode always pass a short, punctuation-light `ref_text` (long text with fullwidth
-  punctuation can make greedy decoding run to the frame limit — a text-front-end issue).
+- **Streaming is implemented** — see [Feature parity](#feature-parity). In ICL mode always pass
+  a short, punctuation-light `ref_text` (long text with fullwidth punctuation can make greedy
+  decoding run to the frame limit — a text-front-end issue). When generation hits
+  `max_new_tokens` without an EOS, the engine warns on stderr and reports
+  `truncated=true` / `frames=N` in the result (C ABI `qtts_last_stats()`); the WebUI flags it in
+  red. Such audio is usually the "never-ending babble" case and must not be treated as valid.
+- **No bit-exact replay across engine rebuilds.** Within one handle, same seed and same reference
+  audio are bit-identical; after a handle rebuild cuBLAS summation order follows the memory
+  layout, and a 1 ulp difference forks the sampler (numerical, not a defect).
+  `qtts_repeat_test` asserts the in-handle case and prints the cross-handle case as INFO.
 - **CUDA only.** There is no CPU backend; `qtts_gpu_stub.c` only keeps the C ABI linkable.
 - **Cold start is slow, steady state is fast.** With a newly replaced DLL, the first process
   took 48.9 s / 57.3 s for `qtts_create`; a second call in the same process took 1.66 s, and
