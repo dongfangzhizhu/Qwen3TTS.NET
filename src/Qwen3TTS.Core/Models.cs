@@ -72,6 +72,9 @@ public sealed class AudioInfo
 /// <summary>合成请求。temperature 为 0 表示 greedy（确定性，便于复现）。</summary>
 public sealed class SynthesisRequest
 {
+    /// <summary>与上游 CLI 及 native C ABI 保持一致的最大帧数默认值。</summary>
+    public const int DefaultMaxNewTokens = 2048;
+
     public string Text { get; set; } = "";
     public string Language { get; set; } = "Chinese";
     public string? Speaker { get; set; }
@@ -84,7 +87,7 @@ public sealed class SynthesisRequest
     public int TopK { get; set; } = 50;
     public float TopP { get; set; } = 1.0f;
     public float RepetitionPenalty { get; set; } = 1.05f;
-    public int MaxNewTokens { get; set; } = 1024;
+    public int MaxNewTokens { get; set; } = DefaultMaxNewTokens;
     public long Seed { get; set; } = 2026;
 }
 

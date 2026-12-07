@@ -206,7 +206,7 @@ public record SynthesisArgs
     public int TopK { get; init; } = 50;
     public float TopP { get; init; } = 1.0f;
     public float RepetitionPenalty { get; init; } = 1.05f;
-    public int MaxNewTokens { get; init; } = 1024;
+    public int MaxNewTokens { get; init; } = SynthesisRequest.DefaultMaxNewTokens;
     public long Seed { get; init; } = 2026;
 
     public SynthesisRequest ToSynthesisRequest() => new()
@@ -217,7 +217,7 @@ public record SynthesisArgs
         TopK = TopK,
         TopP = TopP,
         RepetitionPenalty = RepetitionPenalty,
-        MaxNewTokens = MaxNewTokens <= 0 ? 1024 : MaxNewTokens,
+        MaxNewTokens = MaxNewTokens <= 0 ? SynthesisRequest.DefaultMaxNewTokens : MaxNewTokens,
         Seed = Seed,
     };
 }

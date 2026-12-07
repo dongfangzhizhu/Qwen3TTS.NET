@@ -77,6 +77,15 @@ public sealed class AudioAndConfigTests
     }
 
     [Test]
+    public void SynthesisRequest_UsesUpstreamDefaultMaxNewTokens()
+    {
+        var request = new SynthesisRequest();
+
+        Assert.That(SynthesisRequest.DefaultMaxNewTokens, Is.EqualTo(2048));
+        Assert.That(request.MaxNewTokens, Is.EqualTo(2048));
+    }
+
+    [Test]
     public void HostConfig_ToJsonCarriesEngineFields()
     {
         var config = new HostConfig
