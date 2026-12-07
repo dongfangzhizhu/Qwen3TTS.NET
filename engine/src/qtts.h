@@ -249,6 +249,17 @@ void qtts_audio_free(qtts_audio_t* audio);
 qtts_status_t qtts_capture_prompt(qtts_model_t* model, qtts_gpu_t* gpu,
                                   const char* ref_audio_path, const char* out_path);
 
+/* 上一次生成的统计：总帧数与是否命中 EOS。
+ * 没命中 EOS 说明帧数被 max_new_tokens 截断，音频大概率是"跑到上限的乱码"，
+ * 上层需要把这种情况明确告知用户，而不是当作正常结果。 */
+void qtts_pipeline_last_stats(int* out_frames, int* out_hit_eos);
+
+/* 释放 speaker/codec encoder 缓存。二者按 (gpu, model_dir) 缓存在进程级静态变量里，
+ * 但它们是 host handle 的附庸：handle 销毁后若继续保留，既泄漏显存，又会让
+ * 重建 handle 时的显存布局与首次不同（实测同一 seed 会得到不同音频）。
+ * 因此 qtts_destroy 必须调用本函数，让每次 handle 重建都回到同一起点。 */
+void qtts_pipeline_release_caches(void);
+
 /* WAV encoding (host side, 16-bit PCM). */
 qtts_status_t qtts_write_wav(const char* path, const qtts_audio_t* audio);
 

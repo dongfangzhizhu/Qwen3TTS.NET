@@ -30,7 +30,9 @@ QTTS_API const char* qtts_version(void);
  * Returns NULL on failure; call qtts_last_error() for details. */
 QTTS_API QttsHandle* qtts_create(const char* config_json);
 
-/* Destroy the engine and free all GPU memory. */
+/* Destroy the engine and free all GPU memory.
+ * Also releases the process-wide speaker/codec encoder caches, so a rebuilt
+ * engine starts from the same memory layout as the very first one. */
 QTTS_API void qtts_destroy(QttsHandle* handle);
 
 /* Diagnostics: GPU name, VRAM, model path, loaded tensor count.
@@ -80,6 +82,14 @@ QTTS_API int qtts_save_prompt(QttsHandle* handle, const char* ref_audio,
 /* Inspect a .qprompt file without a model. Returns JSON with ref_frames,
  * code_groups, xvec_dim; must be freed with qtts_free_string(). */
 QTTS_API const char* qtts_prompt_info(const char* prompt_path);
+
+/* Stats of the most recent synthesis (any entry point):
+ *   {"ok":true,"frames":N,"hit_eos":true|false}
+ * hit_eos=false means generation stopped at max_new_tokens without emitting EOS,
+ * i.e. the audio is truncated and usually sounds like a run-on babble. Callers
+ * should surface this to the user instead of presenting the audio as normal.
+ * Must be freed with qtts_free_string(). */
+QTTS_API const char* qtts_last_stats(void);
 
 /* Last error text (thread-local). Returns a string to free with qtts_free_string(). */
 QTTS_API const char* qtts_last_error(void);

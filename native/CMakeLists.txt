@@ -267,4 +267,19 @@ if(QTTS_BUILD_TESTS)
       RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
+
+  # 复刻可复现性：同 seed / 同参考音频下，跨请求与跨 handle 必须逐字节一致。
+  add_executable(qtts_repeat_test tests/qtts_repeat_test.c)
+  if(MSVC)
+    target_compile_options(qtts_repeat_test PRIVATE ${QTTS_UTF8_OPTS})
+  endif()
+  target_include_directories(qtts_repeat_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(qtts_repeat_test PRIVATE Qwen3TTSNative)
+  set_target_properties(qtts_repeat_test PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_DEBUG "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
 endif()

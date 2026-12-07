@@ -36,3 +36,6 @@ desktop.ini
 .index_check.js
 .tmp_audio.wav
 *.log
+
+# IDE
+.vs/

@@ -175,6 +175,10 @@ void qtts_destroy(QttsHandle* handle)
     qtts_vocoder_free(handle->voc);
     qtts_model_free(handle->model);
     qtts_gpu_free(handle->gpu);
+    /* speaker/codec encoder 缓存在进程级静态变量里，必须随 handle 一起释放：
+     * 否则既泄漏显存，也会让下一次 handle 重建的显存布局与首次不同，
+     * 同一 seed 生成出不同波形（"切模型后第一次合成偶发乱音频"的来源）。 */
+    qtts_pipeline_release_caches();
     free(handle);
 }
 
@@ -382,6 +386,16 @@ const char* qtts_prompt_info(const char* prompt_path)
              "{\"ok\":true,\"ref_frames\":%d,\"code_groups\":%d,\"xvec_dim\":%d}",
              p.n_ref_frames, p.n_code_groups, p.xvec_dim);
     qtts_prompt_free(&p);
+    return dup_string(buf);
+}
+
+const char* qtts_last_stats(void)
+{
+    int frames = 0, hit_eos = 1;
+    qtts_pipeline_last_stats(&frames, &hit_eos);
+    char buf[128];
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"frames\":%d,\"hit_eos\":%s}",
+             frames, hit_eos ? "true" : "false");
     return dup_string(buf);
 }
 

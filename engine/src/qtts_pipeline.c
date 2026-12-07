@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <time.h>
 
 #ifdef _WIN32
@@ -158,6 +159,17 @@ static void maybe_dump_codes(const char* path, const int* codes, int frames,
 }
 
 /* ---------------------------------------------------------- 流式 PCM 吐出 */
+/* 上一次生成的统计（不含 EOS 的帧数 + 是否命中 EOS）。
+ * 未命中意味着帧数被 max_new_tokens 截断，上层据此提示用户音频可能异常。 */
+static int g_last_gen_frames = 0;
+static int g_last_hit_eos = 1;
+
+void qtts_pipeline_last_stats(int* out_frames, int* out_hit_eos)
+{
+    if (out_frames) *out_frames = g_last_gen_frames;
+    if (out_hit_eos) *out_hit_eos = g_last_hit_eos;
+}
+
 /* 与 qtts_vocoder_decode_chunked 同一混合策略，但按「已生成帧数」增量调用，
  * 使音频在生成过程中即可吐出。dec_codes 含 ICL 参考段前缀（n_ref 帧）。 */
 typedef struct {
@@ -324,13 +336,14 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
 
     int frames = 0;      /* 含 EOS 帧，供 codes dump 与既有非流式路径使用 */
     int gen_frames = 0;  /* 不含 EOS，流式解码只吐出这些帧 */
+    int hit_eos = 0;     /* 未命中说明被 max_new_tokens 截断 */
     clock_t t_frames = clock();
     for (int f = 0; f < max_frames; ++f) {
         int* row = codes + (size_t)f * groups;
         st = qtts_decode_frame(ctx, row, groups);
         if (st != QTTS_OK) break;
         ++frames;
-        if (row[0] == cfg->codec_eos_token_id) break;  /* EOS 帧不参与解码 */
+        if (row[0] == cfg->codec_eos_token_id) { hit_eos = 1; break; }  /* EOS 帧不参与解码 */
         ++gen_frames;
 
         if (streaming) {
@@ -347,6 +360,16 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
     }
     double frames_s = (double)(clock() - t_frames) / CLOCKS_PER_SEC;
     qtts_decode_ctx_destroy(ctx);
+
+    /* 截断是"乱音频"最常见的成因（跑到帧上限也没有 EOS，听起来像一长串噪声），
+     * 因此在这里落一份统计供上层显式提示，而不是让它静默通过。 */
+    g_last_gen_frames = gen_frames;
+    g_last_hit_eos = hit_eos;
+    if (!hit_eos && st == QTTS_OK) {
+        fprintf(stderr, "[qtts_pipeline] 警告：未生成 EOS，已跑满 max_new_tokens=%d 帧\n",
+                max_frames);
+    }
+
     if (st != QTTS_OK || frames <= 0) {
         free(dec_codes); free(codes);
         return st != QTTS_OK ? st : QTTS_E_MODEL;
@@ -464,9 +487,26 @@ static qtts_codec_encoder_t* codec_for(qtts_gpu_t* gpu, const char* dir)
     return g_codec;
 }
 
+/* handle 销毁时必须调用：缓存属于该 handle 的 GPU 上下文，
+ * 留着会泄漏显存，也会让下一次 handle 重建的显存布局不同于首次。 */
+void qtts_pipeline_release_caches(void)
+{
+    if (g_spk) {
+        qtts_speaker_free(g_spk);
+        g_spk = NULL;
+    }
+    g_spk_gpu = NULL;
+    g_spk_dir[0] = '\0';
+    if (g_codec) {
+        qtts_codec_encoder_free(g_codec);
+        g_codec = NULL;
+    }
+    g_codec_gpu = NULL;
+    g_codec_dir[0] = '\0';
+}
+
 /* 参考音频 → 24 kHz mono → [frames][16] ref_code。
- * 帧数上界 ceil(n / 1920)，与 export_icl_golden.py 的 expected_frames 一致。 */
-static qtts_status_t encode_ref_codes(qtts_model_t* model, qtts_gpu_t* gpu,
+ * 帧数上界 ceil(n / 1920)，与 export_icl_golden.py 的 expected_frames 一致。 */static qtts_status_t encode_ref_codes(qtts_model_t* model, qtts_gpu_t* gpu,
                                       const char* wav_path,
                                       int** out_codes, int* out_frames)
 {
@@ -760,6 +800,9 @@ qtts_status_t qtts_write_wav(const char* path, const qtts_audio_t* audio)
 
     for (size_t i = 0; i < audio->count; ++i) {
         float v = audio->samples[i];
+        /* NaN/Inf 会让 (int16_t) 转换进入未定义行为，落盘成爆音。
+         * 声码器偶发数值发散时宁可静音，也不要输出整段噪声。 */
+        if (!isfinite(v)) v = 0.0f;
         if (v > 1.0f) v = 1.0f;
         if (v < -1.0f) v = -1.0f;
         int16_t s = (int16_t)(v * 32767.0f);
