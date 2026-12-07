@@ -107,9 +107,9 @@ Judged against the reference CLI (`build_parser()` in `faster_qwen3_tts/cli.py`)
 | Preset speaker synthesis | `custom --speaker` | Yes | CustomVoice weights |
 | Instruction-controlled voice | `custom --instruct` | Yes | instruct text uses the model tokenizer |
 | Voice design | `design --instruct` | Yes | VoiceDesign weights |
-| Reference-audio cloning | `clone --ref-audio` | Partial | x-vector only: ECAPA-TDNN -> 2048-dim vector |
-| Reference transcript | `clone --ref-text` | Accepted, unused | not needed by the x-vector path |
-| ICL mode (semantic tokens) | `clone` default | **No** | requires the codec encoder in `speech_tokenizer` |
+| Reference-audio cloning | `clone --ref-audio` | Yes | ECAPA-TDNN -> 2048-dim x-vector (default) or ICL ref_code |
+| Reference transcript | `clone --ref-text` | Yes | required by `icl_mode=true`; ignored in x-vector mode |
+| ICL mode (semantic tokens) | `clone` default | Yes | `icl_mode=true`: native Mimi encoder -> ref_code prompt + vocoder ref-segment trim |
 | Streaming | `--streaming --chunk-size` | **No** | requires a segmented vocoder |
 | Incremental text input | `--no-non-streaming-mode` | **No** | full prefill only |
 | Resident server | `serve` (stdin protocol) | Yes | CLI `serve` (JSON lines) plus the HTTP WebUI |
@@ -124,7 +124,7 @@ Judged against the reference CLI (`build_parser()` in `faster_qwen3_tts/cli.py`)
 | Multiple voice-design candidates | Studio WebUI (1-5) | Yes | `/api/design/candidates`, audition before saving |
 | Per-line batch synthesis | Studio WebUI | Yes | `/api/tts/batch`, `/api/reuse/speak/batch`, CLI |
 
-In short: **custom, design and clone (x-vector) are complete; streaming and ICL are not.**
+In short: **custom, design and clone (both x-vector and ICL) are complete; streaming is not.**
 
 ---
 
@@ -242,8 +242,10 @@ Console.WriteLine($"{info.Path}  {info.DurationS:F2}s  sr={info.SampleRate}  pea
 ```
 
 `SynthesisRequest` fields: `Text`, `Language`, `Speaker`, `Instruct`, `RefAudio`, `RefText`,
+`IclMode` (false = x-vector clone; true = ICL ref_code, requires `RefAudio` + `RefText`),
 `Temperature` (0.9), `TopK` (50), `TopP` (1.0), `RepetitionPenalty` (1.05),
-`MaxNewTokens` (1024), `Seed` (2026). `Temperature = 0` means greedy.
+`MaxNewTokens` (2048), `MinNewTokens` (2), `Seed` (2026),
+`SubtalkerDoSample/TopK/TopP/Temperature` (null = inherit talker). `Temperature = 0` means greedy.
 The output path cannot be set; use `AudioInfo.Path`.
 
 ### Verify the package (`samples/Qwen3TTS.SmokeTest`)
@@ -306,7 +308,9 @@ qtts_destroy(h);
 ```
 
 Request JSON fields: `text`, `language`, `speaker`, `instruct`, `ref_audio`, `ref_text`,
-`temperature`, `top_k`, `top_p`, `repetition_penalty`, `max_new_tokens`, `seed`.
+`icl_mode`, `temperature`, `top_k`, `top_p`, `repetition_penalty`, `max_new_tokens`,
+`min_new_tokens`, `seed`, `subtalker_dosample`, `subtalker_top_k`, `subtalker_top_p`,
+`subtalker_temperature`.
 Windows paths passed in JSON must be escaped (`\\`) — `qtts_smoke` does this for you.
 Parent directories of the output WAV are created automatically.
 
@@ -344,10 +348,13 @@ python .parity_codes.py "文本" Chinese serena custom_voice     # native vs tor
   1.000000 (2.0e-05), logits 1.000000 (2.3e-05).
 - Voice cloning: x-vector cosine **0.9896** against the reference audio (unrelated female
   0.9294, unrelated male 0.9666); 44.1 kHz input through the resampler gives **0.9914**.
-- `dotnet test`: 20/20 passed.
+- `dotnet test`: 23/23 passed.
 - Feature tests added: `qtts_subtalker_test` (independent predictor sampling),
   `qtts_min_tokens_test` (no early EOS), `qtts_dtype_test` (three residency dtypes),
-  `samples/Qwen3TTS.BatchSmoke` (end-to-end per-line batch).
+  `qtts_codec_test` (Mimi encoder layer-wise + codes parity),
+  `qtts_icl_prompt_test` + `scripts/verify_icl_prompt.py` (ICL prompt element-wise, maxdiff
+  5.96e-08), `scripts/smoke_icl.py` (end-to-end ICL), `samples/Qwen3TTS.BatchSmoke`
+  (end-to-end per-line batch).
 
 The offline parity scripts are development tools and are not distributed in the repository
 (they need a Python environment with `torch` and `safetensors`): `.ref_talker.py`,
@@ -378,7 +385,9 @@ the apphost cannot find the runtime.
 - **Base is for cloning only.** Base + no speaker produces long leading silence because the
   prompt has no codec semantic hint — this is upstream behaviour. Use CustomVoice or
   VoiceDesign for plain TTS.
-- **Streaming and ICL are not implemented** — see [Feature parity](#feature-parity).
+- **Streaming is not implemented** — see [Feature parity](#feature-parity). ICL is complete;
+  in ICL mode always pass a short, punctuation-light `ref_text` (long text with fullwidth
+  punctuation can make greedy decoding run to the frame limit — a text-front-end issue).
 - **CUDA only.** There is no CPU backend; `qtts_gpu_stub.c` only keeps the C ABI linkable.
 - **Cold start is slow, steady state is fast.** With a newly replaced DLL, the first process
   took 48.9 s / 57.3 s for `qtts_create`; a second call in the same process took 1.66 s, and

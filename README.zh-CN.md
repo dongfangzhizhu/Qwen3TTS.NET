@@ -104,9 +104,9 @@ create 1.66s   synthesize wall=1.629s   dur=6.240s   RTF=0.261
 | 预置音色合成 | `custom --speaker` | ✅ | 走 CustomVoice 权重 |
 | 指令控制音色 | `custom --instruct` | ✅ | instruct 文本经模型自带分词 |
 | 指令式音色设计 | `design --instruct` | ✅ | 走 VoiceDesign 权重 |
-| 参考音频音色复制 | `clone --ref-audio` | ⚠️ 仅 x-vector | ECAPA-TDNN → 2048 维 x-vector，填 codec 提示段的音色位 |
-| 参考文本 | `clone --ref-text` | ⛔ 接受但未使用 | x-vector 路线不需要转写 |
-| ICL 模式（参考音频语义 token） | `clone` 默认模式 | ⛔ 未实现 | 需要 codec **encoder**，权重在 `speech_tokenizer` |
+| 参考音频音色复制 | `clone --ref-audio` | ✅ | 默认 ECAPA-TDNN → 2048 维 x-vector；也可走 ICL ref_code |
+| 参考文本 | `clone --ref-text` | ✅ | `icl_mode=true` 时必填；x-vector 路线忽略 |
+| ICL 模式（参考音频语义 token） | `clone` 默认模式 | ✅ `icl_mode=true` | native Mimi encoder → ref_code 提示 + 声码器参考段裁剪，逐层/逐元素对拍通过 |
 | 流式生成 | `--streaming --chunk-size` | ⛔ 未实现 | 需分段 vocoder |
 | 逐步喂文本 | `--no-non-streaming-mode` | ⛔ 固定全量 prefill | |
 | 常驻服务 | `serve`（stdin 协议） | ✅ CLI `serve` + WebUI | CLI 逐行 JSON 协议；WebUI 为 HTTP 接口 |
@@ -121,7 +121,7 @@ create 1.66s   synthesize wall=1.629s   dur=6.240s   RTF=0.261
 | 多候选音色设计 | Studio WebUI 候选 1–5 | ✅ `/api/design/candidates` | 前端可试听并选用后再固化为角色 |
 | 按行批量合成 | Studio 每句一个 WAV | ✅ `/api/tts/batch`、`/api/reuse/speak/batch`、CLI | |
 
-一句话结论：**custom / design / clone(x-vector) 三条主线已迁移完成；streaming 与 ICL 未迁移。**
+一句话结论：**custom / design / clone（x-vector 与 ICL 两条路线）已迁移完成；streaming 未迁移。**
 
 ---
 
@@ -234,7 +234,9 @@ Console.WriteLine($"{info.Path}  {info.DurationS:F2}s  sr={info.SampleRate}  pea
 ```
 
 `SynthesisRequest` 的字段：`Text` `Language` `Speaker` `Instruct` `RefAudio` `RefText`
-`Temperature`(0.9) `TopK`(50) `TopP`(1.0) `RepetitionPenalty`(1.05) `MaxNewTokens`(1024) `Seed`(2026)。
+`IclMode`（false = x-vector 克隆；true = ICL ref_code，需同时给 `RefAudio` + `RefText`）
+`Temperature`(0.9) `TopK`(50) `TopP`(1.0) `RepetitionPenalty`(1.05) `MaxNewTokens`(2048)
+`MinNewTokens`(2) `Seed`(2026) `SubtalkerDoSample/TopK/TopP/Temperature`（null = 继承 talker）。
 `Temperature = 0` 表示 greedy。输出文件路径**不可指定**，以 `AudioInfo.Path` 为准。
 
 ### 消费包自检（samples/Qwen3TTS.SmokeTest）
@@ -295,7 +297,9 @@ qtts_destroy(h);
 ```
 
 请求 JSON 支持的字段：`text` `language` `speaker` `instruct` `ref_audio` `ref_text`
-`temperature` `top_k` `top_p` `repetition_penalty` `max_new_tokens` `seed`。
+`icl_mode` `temperature` `top_k` `top_p` `repetition_penalty` `max_new_tokens`
+`min_new_tokens` `seed` `subtalker_dosample` `subtalker_top_k` `subtalker_top_p`
+`subtalker_temperature`。
 Windows 路径拼进 JSON 时必须转义反斜杠（`\\`）——`qtts_smoke` 已处理。
 输出 WAV 的父目录会自动创建。
 
@@ -333,9 +337,13 @@ python .parity_codes.py "文本" Chinese serena custom_voice     # native vs tor
   past hidden 1.000000（2.0e-05）、logits 1.000000（2.3e-05）。
 - 音色复制：参考音频与输出音频的 x-vector 余弦 **0.9896**（无关女声 0.9294、无关男声 0.9666）；
   44.1 kHz 参考走重采样分支后余弦 **0.9914**。
-- `dotnet test`：20/20 通过。
+- ICL codec encoder 逐层对拍 maxdiff < 1e-3、ref_code **608 个 token 全部一致**；
+  ICL prompt 逐元素对拍 maxdiff 5.96e-08（62 × 2048 全部一致）。
+- `dotnet test`：23/23 通过。
 - 新增功能测试：`qtts_subtalker_test`（predictor 采样独立性）、`qtts_min_tokens_test`（前 N 帧禁 EOS）、
-  `qtts_dtype_test`（三种驻留精度）、`samples/Qwen3TTS.BatchSmoke`（逐句批量端到端）。
+  `qtts_dtype_test`（三种驻留精度）、`qtts_codec_test`（Mimi encoder 逐层 + codes 对拍）、
+  `qtts_icl_prompt_test` + `scripts/verify_icl_prompt.py`（ICL prompt 逐元素对拍）、
+  `scripts/smoke_icl.py`（ICL 端到端）、`samples/Qwen3TTS.BatchSmoke`（逐句批量端到端）。
 
 `.parity_codes.py` 等离线校验脚本属于开发工具，**不随仓库分发**
 （依赖 `torch` 与 `safetensors` 的 Python 环境）。清单：
@@ -365,7 +373,8 @@ WSL 里 .NET 在 `/opt/dotnet`，apphost 找不到运行时时用 `DOTNET_ROOT=/
 
 - **Base 模型只用于音色复制。** 用 Base + 无 speaker 做纯文本 TTS，prompt 缺 codec 语义提示，
   实测会出现长时间前导静音——这是上游设计。纯文本请用 CustomVoice 或 VoiceDesign。
-- **streaming 与 ICL 未迁移**，见[功能对照](#功能对照)。
+- **streaming 未迁移**，见[功能对照](#功能对照)。ICL 已完成；ICL 模式请传短且少标点的 `ref_text`——
+  长文本带全角标点可能让 greedy 解码跑到帧数上限（属文本前端问题）。
 - **仅 CUDA**，无 CPU 后端（`qtts_gpu_stub.c` 只保证 C ABI 链路可编译，不产生音频）。
 - **首次调用慢，稳态快。** 换新 DLL 后第一个进程里 `qtts_create` 观测到 48.9 s / 57.3 s，
   同一进程内再调 1.66 s、跨进程再启也回到 1.5~1.7 s。判断是 3.4 GB 权重的冷读盘
