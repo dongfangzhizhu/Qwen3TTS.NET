@@ -225,12 +225,13 @@ jobs:
             echo "::error::NuGet/login 未返回临时 API Key"
             exit 1
           fi
-          # 不用 --skip-duplicate：它会把「包已存在」也当成成功，
-          # 上一轮就是 push 报成功但 nuget.org 上查不到包。
+          # --skip-duplicate 只影响「已发布过」的 409，保证 re-run 幂等；
+          # 真正的发布结果由后面的 Verify published package 步骤回查 nuget.org 决定。
           set +e
           dotnet nuget push nupkg/*.nupkg \
             --api-key "$NUGET_API_KEY" \
-            --source https://api.nuget.org/v3/index.json 2>&1 | tee push.log
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate 2>&1 | tee push.log
           rc=${PIPESTATUS[0]}
           set -e
           if [ "$rc" -ne 0 ]; then
