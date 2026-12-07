@@ -64,8 +64,14 @@ public sealed class CliOptions
     [JsonPropertyName("context")]
     public int Context { get; set; } = 25;
 
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
+
+    [JsonPropertyName("rebuild")]
+    public bool Rebuild { get; set; }
+
     public static readonly string[] Commands =
-        { "list", "tts", "custom", "design", "clone", "serve" };
+        { "list", "tts", "custom", "design", "clone", "serve", "character", "speak" };
 
     public SynthesisRequest ToSynthesisRequest() => new()
     {
@@ -119,7 +125,8 @@ public sealed class CliOptions
                 // 布尔开关允许省略取值：--icl-mode 等价于 --icl-mode=true。
                 if (key.Equals("icl-mode", StringComparison.OrdinalIgnoreCase) ||
                     key.Equals("iclMode", StringComparison.OrdinalIgnoreCase) ||
-                    key.Equals("streaming", StringComparison.OrdinalIgnoreCase))
+                    key.Equals("streaming", StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("rebuild", StringComparison.OrdinalIgnoreCase))
                 {
                     value = (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
                         ? args[++i] : "true";
@@ -141,7 +148,7 @@ public sealed class CliOptions
             new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })
             ?? throw new ArgumentException("空请求");
         options.Command = options.Command.ToLowerInvariant();
-        string[] serveCommands = { "list", "tts", "custom", "design", "clone" };
+        string[] serveCommands = { "list", "tts", "custom", "design", "clone", "character", "speak" };
         if (!serveCommands.Contains(options.Command))
         {
             throw new ArgumentException($"serve 不支持命令 '{options.Command}'；可用: {string.Join(", ", serveCommands)}");
@@ -173,6 +180,8 @@ public sealed class CliOptions
             case "streaming": o.Streaming = ParseBool(key, value); break;
             case "chunksize": o.ChunkSize = ParseInt(key, value); break;
             case "context": o.Context = ParseInt(key, value); break;
+            case "name": o.Name = value; break;
+            case "rebuild": o.Rebuild = ParseBool(key, value); break;
             default: throw new ArgumentException($"未知参数 --{key}");
         }
     }

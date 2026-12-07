@@ -196,19 +196,7 @@ app.MapPost("/api/reuse/speak", (ReuseSpeakRequest req) =>
         CharacterProfile profile = client.ListCharacters()
             .FirstOrDefault(c => string.Equals(c.Name, req.Name, StringComparison.OrdinalIgnoreCase))
             ?? throw new ArgumentException($"角色不存在: {req.Name}");
-        var request = new SynthesisRequest
-        {
-            Text = req.Text,
-            Language = string.IsNullOrWhiteSpace(req.Language) ? profile.Language : req.Language,
-            Instruct = profile.Instruct,
-            Temperature = req.Temperature,
-            TopK = req.TopK,
-            TopP = req.TopP,
-            RepetitionPenalty = req.RepetitionPenalty,
-            MaxNewTokens = req.MaxNewTokens,
-            Seed = req.Seed,
-        };
-        return await client.SynthesizeAsync(request, profile.ModelKey);
+        return await client.SynthesizeWithCharacterAsync(req.Name, req.Text);
     }));
 
 // 角色复用同样支持「每行一句」批量合成，逐句一个 WAV。
@@ -220,25 +208,18 @@ app.MapPost("/api/reuse/speak/batch", (ReuseSpeakRequest req) =>
             ?? throw new ArgumentException($"角色不存在: {req.Name}");
         IReadOnlyList<AudioInfo> audios = await BatchText.GenerateAsync(
             req.Text,
-            line => client.SynthesizeAsync(new SynthesisRequest
-            {
-                Text = line,
-                Language = string.IsNullOrWhiteSpace(req.Language) ? profile.Language : req.Language,
-                Instruct = profile.Instruct,
-                Temperature = req.Temperature,
-                TopK = req.TopK,
-                TopP = req.TopP,
-                RepetitionPenalty = req.RepetitionPenalty,
-                MaxNewTokens = req.MaxNewTokens,
-                MinNewTokens = req.MinNewTokens,
-                Seed = req.Seed,
-            }, profile.ModelKey));
+            line => client.SynthesizeWithCharacterAsync(req.Name, line));
         return (object)new { audios, count = audios.Count };
     }));
 
 app.MapGet("/api/characters", () => Run(() => Task.FromResult<object?>(new
 {
-    characters = client.ListCharacters(),
+    characters = client.ListCharacters().Select(p => new
+    {
+        p.Name, p.Instruct, p.Language, p.ModelKey, p.CreatedAt, p.RefText,
+        p.ReferenceWav, p.PromptFile, p.Candidates, p.Source, p.SampleRate,
+        p.SampleText, p.SampleUrl, has_prompt = p.HasPrompt,
+    }).ToList(),
     count = client.ListCharacters().Count,
 })));
 
@@ -259,6 +240,37 @@ app.MapPost("/api/characters", (CharacterRequest req) =>
 
 app.MapDelete("/api/characters/{name}", (string name) =>
     Run(() => Task.FromResult<object?>(new { deleted = client.DeleteCharacter(name) })));
+
+// 从参考音频固化角色：复制 reference.wav + 提取 ICL prompt 落盘为 prompt.qprompt。
+app.MapPost("/api/characters/create", (CreateCharacterRequest req) =>
+    Run(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(req.RefAudio))
+        {
+            throw new ArgumentException("refAudio 不能为空：固化角色需要参考音频");
+        }
+        if (!File.Exists(req.RefAudio))
+        {
+            throw new ArgumentException($"参考音频不存在: {req.RefAudio}");
+        }
+        if (string.IsNullOrWhiteSpace(req.RefText))
+        {
+            throw new ArgumentException("refText 不能为空：固化 ICL prompt 需要参考文本");
+        }
+        CharacterProfile profile = await client.SaveCharacterFromAudioAsync(
+            req.Name, req.RefAudio, req.RefText, req.Instruct,
+            string.IsNullOrWhiteSpace(req.Language) ? "Chinese" : req.Language,
+            string.IsNullOrWhiteSpace(req.Source) ? "voice_clone" : req.Source);
+        return (object)new { profile, has_prompt = profile.HasPrompt };
+    }));
+
+// 替换 reference.wav 后重建固化 prompt。
+app.MapPost("/api/characters/{name}/rebuild", (string name) =>
+    Run(async () =>
+    {
+        CharacterProfile profile = await client.RebuildCharacterPromptAsync(name);
+        return (object)new { profile, has_prompt = profile.HasPrompt };
+    }));
 
 // 复制音色（Base 模型）：iclMode=false 走 x-vector 路线；
 // iclMode=true 走 ICL ref_code 路线，必须提供 refText（参考音频逐字稿）。
@@ -403,4 +415,15 @@ public sealed record CloneRequest : SynthesisArgs
     /// <summary>true 启用 ICL ref_code 复刻；false（默认）为 x-vector。</summary>
     public bool IclMode { get; init; }
     public string? ModelKey { get; init; }
+}
+
+/// <summary>从参考音频固化角色（对齐上游 characters.py create_from_audio）。</summary>
+public sealed record CreateCharacterRequest
+{
+    public string Name { get; init; } = "";
+    public string RefAudio { get; init; } = "";
+    public string RefText { get; init; } = "";
+    public string? Instruct { get; init; }
+    public string? Language { get; init; } = "Chinese";
+    public string? Source { get; init; }
 }

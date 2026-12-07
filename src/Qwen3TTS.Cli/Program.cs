@@ -17,6 +17,9 @@ if (args.Length == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "h
           qwen3tts tts     --text "你好" [--speaker serena] [--language Chinese]
           qwen3tts design  --text "试听句" --instruct "清亮女声"
           qwen3tts clone   --text "你好" --ref-audio /path/ref.wav [--ref-text "..."]
+          qwen3tts character --name 角色名 --ref-audio /path/ref.wav --ref-text "逐字稿"
+          qwen3tts character --name 角色名 --rebuild   # 替换 reference.wav 后重建 prompt
+          qwen3tts speak   --name 角色名 --text "你好"  # 用固化 prompt 合成
           qwen3tts serve   # 从 stdin 逐行读 JSON 请求，逐行输出 JSON 结果
 
         通用参数: --model-key --temperature --top-k --top-p --repetition-penalty
@@ -54,6 +57,34 @@ async Task<object?> ExecuteAsync(CliOptions options)
     if (options.Command == "list")
     {
         return client.Catalog();
+    }
+    if (options.Command == "character")
+    {
+        if (string.IsNullOrWhiteSpace(options.Name))
+        {
+            throw new ArgumentException("character 需要 --name");
+        }
+        if (options.Rebuild)
+        {
+            CharacterProfile rebuilt = await client.RebuildCharacterPromptAsync(options.Name);
+            return new { profile = rebuilt, has_prompt = rebuilt.HasPrompt };
+        }
+        if (string.IsNullOrWhiteSpace(options.RefAudio) || string.IsNullOrWhiteSpace(options.RefText))
+        {
+            throw new ArgumentException("character create 需要 --ref-audio 与 --ref-text");
+        }
+        CharacterProfile profile = await client.SaveCharacterFromAudioAsync(
+            options.Name, options.RefAudio, options.RefText, options.Instruct, options.Language);
+        return new { profile, has_prompt = profile.HasPrompt };
+    }
+    if (options.Command == "speak")
+    {
+        if (string.IsNullOrWhiteSpace(options.Name))
+        {
+            throw new ArgumentException("speak 需要 --name");
+        }
+        AudioInfo spoken = await client.SynthesizeWithCharacterAsync(options.Name, options.Text);
+        return new { spoken.Name, spoken.Url, spoken.Path, spoken.DurationS, spoken.SampleRate, spoken.Peak };
     }
     if (options.Command == "design" && string.IsNullOrWhiteSpace(options.Instruct))
     {
