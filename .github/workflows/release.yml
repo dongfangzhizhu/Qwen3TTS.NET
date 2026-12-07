@@ -194,7 +194,7 @@ jobs:
         shell: bash
         run: |
           if [ -z "$NUGET_USER" ]; then
-            echo "::warning::NUGET_USER secret 未设置；按仓库 owner 兜底为 nuget.org 用户名：${{ github.repository_owner }}"
+            echo "::warning::NUGET_USER secret 未设置；使用已确认的 nuget.org 策略创建者账号：wenlee"
           fi
           echo "nuget.org Trusted Publishing policy must match these claims:"
           echo "  repository owner : ${{ github.repository_owner }}"
@@ -207,9 +207,10 @@ jobs:
         id: nuget_login
         uses: NuGet/login@v1
         with:
-          # 用户名不是凭据：没配 NUGET_USER secret 时用仓库 owner 兜底，
-          # 这样不会像上一轮那样直接 "Input required and not supplied: user"。
-          user: ${{ secrets.NUGET_USER || github.repository_owner }}
+          # 用户名不是凭据，不需要 secret。nuget.org 上创建 Trusted Publishing
+          # 策略的账号是 wenlee（不是 GitHub owner，也不是邮箱）；若配置了
+          # NUGET_USER secret 则以 secret 为准。
+          user: ${{ secrets.NUGET_USER || 'wenlee' }}
 
       - name: Push to nuget.org
         run: >
