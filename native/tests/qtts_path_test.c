@@ -38,7 +38,18 @@ int main(int argc, char** argv)
     char dir[1024];
     snprintf(dir, sizeof(dir), "%s/角色 测试（2026）", base);
     qtts_path_ensure_parent(dir);
-    check(qtts_path_mkdir(dir) == 0 || 1, "创建中文目录不崩溃");
+    /* 只看"不崩溃"等于没测（`== 0 || 1` 恒真）。改成：建目录后必须能真的打开
+     * 一个文件，否则后面的 round-trip 也是在错的目录里做。 */
+    qtts_path_mkdir(dir);
+    {
+        char probe[1200];
+        snprintf(probe, sizeof(probe), "%s/.dir_probe", dir);
+        FILE* pf = qtts_path_fopen(probe, "wb");
+        check(pf != NULL, "中文目录可写（mkdir 后能建文件）");
+        /* 不删：Windows 的 remove() 同样按 ANSI 解释 UTF-8 路径，会删失败；
+         * 探针文件留在测试目录里无害。 */
+        if (pf) fclose(pf);
+    }
 
     char prompt_path[1200];
     snprintf(prompt_path, sizeof(prompt_path), "%s/子目录/prompt.qprompt", dir);

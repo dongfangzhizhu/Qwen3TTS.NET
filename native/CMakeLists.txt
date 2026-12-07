@@ -71,9 +71,25 @@ else()
   set(QTTS_UTF8_OPTS "")
 endif()
 
+# GCC 14 起 -Wimplicit-function-declaration 等几项默认就是 error，GCC 12/13 只是
+# warning。0.2.0 首次发布就栽在这上面：本地(WSL gcc 12)能过，CI(ubuntu-latest,
+# GCC 15)报 qtts_pipeline.c 隐式声明 qtts_bpe_encode 而失败。这里显式钉住，
+# 让任何版本的编译器都按同一标准判定。
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  set(QTTS_STRICT_OPTS
+      "$<$<COMPILE_LANGUAGE:C>:-Werror=implicit-function-declaration>"
+      "$<$<COMPILE_LANGUAGE:C>:-Werror=implicit-int>"
+      "$<$<COMPILE_LANGUAGE:C>:-Werror=int-conversion>"
+      "$<$<COMPILE_LANGUAGE:C>:-Werror=incompatible-pointer-types>")
+else()
+  set(QTTS_STRICT_OPTS "")
+endif()
+
 add_library(qtts_engine OBJECT ${QTTS_ENGINE_C})
 if(MSVC)
   target_compile_options(qtts_engine PRIVATE ${QTTS_UTF8_OPTS})
+else()
+  target_compile_options(qtts_engine PRIVATE ${QTTS_STRICT_OPTS})
 endif()
 target_include_directories(qtts_engine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src

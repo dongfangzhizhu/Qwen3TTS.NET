@@ -14,6 +14,7 @@
 #include "qtts_path.h"
 #include "qtts_prompt.h"
 #include "qtts_speaker.h"
+#include "qtts_tokenizer.h"
 #include "qtts_vocoder.h"
 
 #include <stdarg.h>
@@ -58,8 +59,6 @@ static void ensure_parent_dir(const char* path)
 static int build_prompt_tokens(const qtts_model_cfg_t* cfg, const char* text,
                                int* out, int cap)
 {
-    extern int qtts_bpe_encode(const char* utf8, int* out, int cap);
-
     const int IM_START = cfg->im_start_token_id;
     const int IM_END = cfg->im_end_token_id;
     const int ASSISTANT = cfg->assistant_token_id;
@@ -94,8 +93,6 @@ static int build_prompt_tokens(const qtts_model_cfg_t* cfg, const char* text,
 static int build_instruct_tokens(const qtts_model_cfg_t* cfg, const char* instruct,
                                  int* out, int cap)
 {
-    extern int qtts_bpe_encode(const char* utf8, int* out, int cap);
-
     const int IM_START = cfg->im_start_token_id;
     const int IM_END = cfg->im_end_token_id;
     const int USER = 872;
@@ -110,7 +107,7 @@ static int build_instruct_tokens(const qtts_model_cfg_t* cfg, const char* instru
         int room = cap - n;
         if (room <= 0) return -1;
         int m = qtts_bpe_encode(instruct, out + n, room);
-        if (m < 0) return -1;
+        if (m <= 0) return -1;   /* 0 也是失败（词表/目录不可用），不能当成"没分词结果"继续 */
         n += m;
     }
     PUSH(IM_END);
@@ -681,7 +678,6 @@ qtts_status_t qtts_generate_clone(qtts_model_t* model, qtts_vocoder_t* voc,
         }
         int* ref_ids = (int*)malloc(768 * sizeof(int));
         if (!ref_ids) { qtts_prompt_free(&prompt); return QTTS_E_OOM; }
-        extern int qtts_bpe_encode(const char* utf8, int* out, int cap);
         int n_ref_ids = qtts_bpe_encode(req->ref_text, ref_ids, 768);
         if (n_ref_ids <= 0) {
             free(ref_ids); qtts_prompt_free(&prompt);

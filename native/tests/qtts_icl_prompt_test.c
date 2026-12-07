@@ -10,6 +10,7 @@
  */
 #include "qtts.h"
 #include "qtts_decode.h"
+#include "qtts_tokenizer.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,8 +67,6 @@ int main(int argc, char** argv)
     const char* text = argc > 4 ? argv[4] : "Hello, this is a native inference test.";
     const char* ref_text = argc > 5 ? argv[5] : "This is the reference voice.";
     QTTS_MKDIR(out_dir);
-
-    extern int qtts_bpe_encode(const char* utf8, int* out, int cap);
 
     char dump_prompt[1200];
     snprintf(dump_prompt, sizeof(dump_prompt), "%s/prompt.bin", out_dir);
