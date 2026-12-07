@@ -70,6 +70,10 @@ public sealed class CliOptions
     [JsonPropertyName("rebuild")]
     public bool Rebuild { get; set; }
 
+    /// <summary>character --delete：删除角色档案（目录 + 旧扁平 json）。</summary>
+    [JsonPropertyName("delete")]
+    public bool Delete { get; set; }
+
     public static readonly string[] Commands =
         { "list", "tts", "custom", "design", "clone", "serve", "character", "speak" };
 
@@ -126,7 +130,8 @@ public sealed class CliOptions
                 if (key.Equals("icl-mode", StringComparison.OrdinalIgnoreCase) ||
                     key.Equals("iclMode", StringComparison.OrdinalIgnoreCase) ||
                     key.Equals("streaming", StringComparison.OrdinalIgnoreCase) ||
-                    key.Equals("rebuild", StringComparison.OrdinalIgnoreCase))
+                    key.Equals("rebuild", StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("delete", StringComparison.OrdinalIgnoreCase))
                 {
                     value = (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
                         ? args[++i] : "true";
@@ -182,6 +187,7 @@ public sealed class CliOptions
             case "context": o.Context = ParseInt(key, value); break;
             case "name": o.Name = value; break;
             case "rebuild": o.Rebuild = ParseBool(key, value); break;
+            case "delete": o.Delete = ParseBool(key, value); break;
             default: throw new ArgumentException($"未知参数 --{key}");
         }
     }

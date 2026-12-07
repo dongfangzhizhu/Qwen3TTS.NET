@@ -19,6 +19,7 @@ if (args.Length == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "h
           qwen3tts clone   --text "你好" --ref-audio /path/ref.wav [--ref-text "..."]
           qwen3tts character --name 角色名 --ref-audio /path/ref.wav --ref-text "逐字稿"
           qwen3tts character --name 角色名 --rebuild   # 替换 reference.wav 后重建 prompt
+          qwen3tts character --name 角色名 --delete    # 删除角色档案（目录 + prompt）
           qwen3tts speak   --name 角色名 --text "你好"  # 用固化 prompt 合成
           qwen3tts serve   # 从 stdin 逐行读 JSON 请求，逐行输出 JSON 结果
 
@@ -63,6 +64,14 @@ async Task<object?> ExecuteAsync(CliOptions options)
         if (string.IsNullOrWhiteSpace(options.Name))
         {
             throw new ArgumentException("character 需要 --name");
+        }
+        if (options.Delete)
+        {
+            if (!client.DeleteCharacter(options.Name))
+            {
+                throw new FileNotFoundException($"角色不存在: {options.Name}");
+            }
+            return new { deleted = true, name = options.Name };
         }
         if (options.Rebuild)
         {

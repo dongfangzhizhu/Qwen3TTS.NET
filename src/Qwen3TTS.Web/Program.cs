@@ -284,8 +284,17 @@ app.MapPost("/api/characters", (CharacterRequest req) =>
         };
     }));
 
+// 删除角色：目录档案（含 prompt.qprompt / reference.wav）与旧扁平 json 一并清掉。
+// 不存在时抛错，避免前端"点了没反应"。
 app.MapDelete("/api/characters/{name}", (string name) =>
-    Run(() => Task.FromResult<object?>(new { deleted = client.DeleteCharacter(name) })));
+    Run(() =>
+    {
+        if (!client.DeleteCharacter(name))
+        {
+            throw new FileNotFoundException($"角色不存在: {name}");
+        }
+        return Task.FromResult<object?>(new { deleted = true, name });
+    }));
 
 // 从参考音频固化角色：复制 reference.wav + 提取 ICL prompt 落盘为 prompt.qprompt。
 app.MapPost("/api/characters/create", (CreateCharacterRequest req) =>

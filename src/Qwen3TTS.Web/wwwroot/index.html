@@ -121,6 +121,7 @@
     <div class="row">
       <div><label>保存为角色（名称）</label><input id="d_name" placeholder="例如：温润女声" /></div>
       <div><label>&nbsp;</label><button class="ghost" id="d_save">保存到角色库</button></div>
+      <div><label>&nbsp;</label><button class="ghost" id="d_del">删除同名角色</button></div>
     </div>
     <div class="hint">音色设计使用 VoiceDesign 模型，仅靠自然语言描述生成音色，不需要参考音频。</div>
   </section>
@@ -356,8 +357,14 @@ async function refreshCharacters() {
     d.textContent = '删除';
     d.onclick = async () => {
       if (!confirm('删除角色 ' + c.name + ' ?')) return;
-      await api('/api/characters/' + encodeURIComponent(c.name), { method: 'DELETE' });
-      await refreshCharacters();
+      d.disabled = true;
+      try {
+        await api('/api/characters/' + encodeURIComponent(c.name), { method: 'DELETE' });
+        await refreshCharacters();
+      } catch (e) {
+        d.disabled = false;
+        setStatus($('r_status'), '删除失败：' + e.message, 'err');
+      }
     };
     ops.appendChild(d);
     card.appendChild(ops);
@@ -520,6 +527,23 @@ $('d_save').onclick = async () => {
     setStatus($('d_status'), '保存失败：' + e.message, 'err');
   } finally {
     $('d_save').disabled = false;
+  }
+};
+
+// 删除同名角色：保存页就能清理，不必跑到②复用音色里翻卡片。
+$('d_del').onclick = async () => {
+  const name = $('d_name').value.trim();
+  if (!name) { setStatus($('d_status'), '请先填写要删除的角色名称', 'err'); return; }
+  if (!confirm('删除角色「' + name + '」？会同时删除它的固化 prompt 与参考音频。')) return;
+  busy($('d_del'), $('d_status'), '删除中…');
+  try {
+    await api('/api/characters/' + encodeURIComponent(name), { method: 'DELETE' });
+    await refreshCharacters();
+    setStatus($('d_status'), '已删除角色：' + name, 'ok');
+  } catch (e) {
+    setStatus($('d_status'), '删除失败：' + e.message, 'err');
+  } finally {
+    $('d_del').disabled = false;
   }
 };
 

@@ -656,6 +656,14 @@ public sealed class Qwen3TtsClient : IDisposable
             {
                 throw new InvalidOperationException($"固化 prompt 失败 (rc={rc}): {NativeHost.LastError()}");
             }
+            // native 说成功不代表文件真在这个路径上：路径含非 ASCII 字符时，
+            // 旧版 native 会按 ANSI 代码页误解路径、把文件写到别处。必须核实。
+            if (!File.Exists(promptPath))
+            {
+                throw new InvalidOperationException(
+                    $"固化 prompt 报告成功，但目标文件不存在: {promptPath}。" +
+                    "这通常是 native 引擎的路径编码缺陷，请确认使用最新构建的 Qwen3TTSNative。");
+            }
 
             // 参考音频复制到角色目录。固化成功后才复制，避免半截档案。
             File.Copy(refAudio, refPath, overwrite: true);
@@ -731,6 +739,13 @@ public sealed class Qwen3TtsClient : IDisposable
             if (rc != 0)
             {
                 throw new InvalidOperationException($"重建 prompt 失败 (rc={rc}): {NativeHost.LastError()}");
+            }
+            string rebuilt = Path.Combine(dir, promptName);
+            if (!File.Exists(rebuilt))
+            {
+                throw new InvalidOperationException(
+                    $"重建 prompt 报告成功，但目标文件不存在: {rebuilt}。" +
+                    "这通常是 native 引擎的路径编码缺陷，请确认使用最新构建的 Qwen3TTSNative。");
             }
             profile.PromptFile = promptName;
             profile.HasPromptCache = true;
@@ -838,19 +853,33 @@ public sealed class Qwen3TtsClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// 删除角色：目录档案（character.json / reference.wav / prompt.qprompt）整目录递归删，
+    /// 旧版扁平 characters/&lt;name&gt;.json 单独删。两者都存在时都要清掉，避免列表残留。
+    /// </summary>
+    /// <returns>确有档案被删除时返回 true；本来就不存在返回 false。</returns>
     public bool DeleteCharacter(string name)
     {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new ArgumentException("角色名不能为空", nameof(name));
+        }
+        bool removed = false;
+
         string dir = CharacterPath(name);
         if (Directory.Exists(dir))
         {
             Directory.Delete(dir, recursive: true);
-            return true;
+            removed = true;
         }
-        // 兼容旧格式
+        // 兼容旧格式：同名扁平 json 与目录档案可能同时存在过。
         string legacy = Path.Combine(CharacterDir, SafeCharacterName(name) + ".json");
-        if (!File.Exists(legacy)) return false;
-        File.Delete(legacy);
-        return true;
+        if (File.Exists(legacy))
+        {
+            File.Delete(legacy);
+            removed = true;
+        }
+        return removed;
     }
 
     // ------------------------------------------------------------ 音频工具
