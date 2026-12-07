@@ -1,5 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using System.Text.Json.Nodes;
 using Qwen3TTS.Native;
 
@@ -145,6 +147,145 @@ public sealed class Qwen3TtsClient : IDisposable
         {
             _gate.Release();
         }
+    }
+
+    /// <summary>
+    /// 流式合成：native 每生成 chunkSize 帧即吐出一段 PCM，通过 IAsyncEnumerable 逐块交付。
+    /// 引擎仍由单把信号量串行化；native 调用在线程池上运行，回调经无界 Channel 转交。
+    /// </summary>
+    public async IAsyncEnumerable<AudioChunk> SynthesizeStreamAsync(
+        SynthesisRequest request,
+        int chunkSize = 8,
+        int context = 25,
+        string? requiredModel = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.Text))
+        {
+            throw new ArgumentException("text 不能为空", nameof(request));
+        }
+        if (chunkSize <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(chunkSize), "chunkSize 必须为正数");
+        }
+        if (context < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(context), "context 不能为负数");
+        }
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        Task<int>? nativeTask = null;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(requiredModel))
+            {
+                SwitchModelLocked(requiredModel);
+            }
+
+            string requestJson = BuildRequestJson(request);
+            Channel<AudioChunk> channel = Channel.CreateUnbounded<AudioChunk>();
+            nativeTask = Task.Run(() => _host.SynthesizeStream(
+                requestJson, chunkSize, context,
+                (samples, sampleRate) =>
+                {
+                    if (cancellationToken.IsCancellationRequested) return false;
+                    return channel.Writer.TryWrite(new AudioChunk(samples, sampleRate));
+                }), CancellationToken.None);
+
+            // native 结束后关闭 channel，使枚举正常终止；失败则把异常带给消费者。
+            _ = CompleteChannelAsync(nativeTask, channel.Writer);
+
+            await foreach (AudioChunk chunk in channel.Reader.ReadAllAsync(cancellationToken)
+                               .ConfigureAwait(false))
+            {
+                yield return chunk;
+            }
+
+            int rc = await nativeTask.ConfigureAwait(false);
+            if (rc != 0)
+            {
+                throw new InvalidOperationException($"流式合成失败 (rc={rc}): {NativeHost.LastError()}");
+            }
+        }
+        finally
+        {
+            if (nativeTask is not null)
+            {
+                try { await nativeTask.ConfigureAwait(false); } catch { /* 异常已由 channel 传播 */ }
+            }
+            _gate.Release();
+        }
+    }
+
+    private static async Task CompleteChannelAsync(Task<int> task, ChannelWriter<AudioChunk> writer)
+    {
+        try
+        {
+            int rc = await task.ConfigureAwait(false);
+            if (rc != 0)
+            {
+                writer.TryComplete(new InvalidOperationException(
+                    $"流式合成失败 (rc={rc}): {NativeHost.LastError()}"));
+            }
+            else
+            {
+                writer.TryComplete();
+            }
+        }
+        catch (Exception exc)
+        {
+            writer.TryComplete(exc);
+        }
+    }
+
+    /// <summary>把流式块落盘为 16-bit PCM WAV（CLI 与需要文件的调用方使用）。</summary>
+    public static async Task<AudioInfo> SaveStreamAsync(string path,
+                                                        IAsyncEnumerable<AudioChunk> chunks)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        long dataBytes = 0;
+        int sampleRate = 24000;
+        using (var fs = File.Create(path))
+        {
+            fs.Write(new byte[44], 0, 44); // 预留 RIFF 头，收齐后回写
+            await foreach (AudioChunk chunk in chunks.ConfigureAwait(false))
+            {
+                byte[] pcm = chunk.ToPcm16();
+                fs.Write(pcm, 0, pcm.Length);
+                dataBytes += pcm.Length;
+                sampleRate = chunk.SampleRate;
+            }
+            // 回写 RIFF 头（长度只有全部块收齐后才知道）。
+            byte[] header = BuildWavHeader(dataBytes, sampleRate);
+            fs.Position = 0;
+            await fs.WriteAsync(header, 0, header.Length).ConfigureAwait(false);
+        }
+        return DescribeWav(path); // 必须先关闭写入流再读取
+    }
+
+    /// <summary>流式 WAV 头：data 长度填 0xFFFFFFFF（RIFF 的「未知长度」约定），
+    /// 便于浏览器边下载边播放，无需预知总时长。</summary>
+    public static byte[] StreamingWavHeader(int sampleRate) => BuildWavHeader(uint.MaxValue, sampleRate);
+
+    private static byte[] BuildWavHeader(long dataBytes, int sampleRate)
+    {
+        using var ms = new MemoryStream();
+        using var w = new BinaryWriter(ms);
+        w.Write(new[] { 'R', 'I', 'F', 'F' });
+        w.Write((uint)(36 + dataBytes));
+        w.Write(new[] { 'W', 'A', 'V', 'E' });
+        w.Write(new[] { 'f', 'm', 't', ' ' });
+        w.Write(16);            // fmt chunk size
+        w.Write((ushort)1);     // PCM
+        w.Write((ushort)1);     // mono
+        w.Write(sampleRate);
+        w.Write(sampleRate * 2);
+        w.Write((ushort)2);     // block align
+        w.Write((ushort)16);    // bits per sample
+        w.Write(new[] { 'd', 'a', 't', 'a' });
+        w.Write((uint)dataBytes);
+        w.Flush();
+        return ms.ToArray();
     }
 
     internal static string BuildRequestJson(SynthesisRequest request)

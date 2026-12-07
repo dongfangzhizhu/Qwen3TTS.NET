@@ -86,6 +86,27 @@ public sealed class NativeHost : IDisposable
         return NativeMethods.Synthesize(_handle, requestJson, outWavPath);
     }
 
+    /// <summary>流式 PCM 块回调：返回 true 继续，false 请求中止生成。</summary>
+    public delegate bool AudioChunkCallback(float[] samples, int sampleRate);
+
+    /// <summary>流式合成。native 回调在生成线程触发，此处复制样本后转交托管回调。</summary>
+    public int SynthesizeStream(string requestJson, int chunkSize, int context,
+                                AudioChunkCallback callback)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        NativeMethods.PcmChunkCallback nativeCb = (ptr, count, sampleRate, _) =>
+        {
+            if (count == 0 || count > int.MaxValue) return 0;
+            var samples = new float[(int)count];
+            Marshal.Copy(ptr, samples, 0, samples.Length);
+            return callback(samples, sampleRate) ? 0 : 1;
+        };
+        int rc = NativeMethods.SynthesizeStream(_handle, requestJson, chunkSize,
+                                                context, nativeCb, IntPtr.Zero);
+        GC.KeepAlive(nativeCb); // 回调委托必须在 native 调用期间保持存活
+        return rc;
+    }
+
     /// <summary>最近一次 native 错误文本。</summary>
     public static string LastError() => MarshalAndFree(NativeMethods.LastError());
 

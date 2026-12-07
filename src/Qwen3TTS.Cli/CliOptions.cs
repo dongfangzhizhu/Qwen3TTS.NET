@@ -55,6 +55,15 @@ public sealed class CliOptions
     [JsonPropertyName("seed")]
     public long Seed { get; set; } = 2026;
 
+    [JsonPropertyName("streaming")]
+    public bool Streaming { get; set; }
+
+    [JsonPropertyName("chunkSize")]
+    public int ChunkSize { get; set; } = 8;
+
+    [JsonPropertyName("context")]
+    public int Context { get; set; } = 25;
+
     public static readonly string[] Commands =
         { "list", "tts", "custom", "design", "clone", "serve" };
 
@@ -109,7 +118,8 @@ public sealed class CliOptions
                 key = body;
                 // 布尔开关允许省略取值：--icl-mode 等价于 --icl-mode=true。
                 if (key.Equals("icl-mode", StringComparison.OrdinalIgnoreCase) ||
-                    key.Equals("iclMode", StringComparison.OrdinalIgnoreCase))
+                    key.Equals("iclMode", StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("streaming", StringComparison.OrdinalIgnoreCase))
                 {
                     value = (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
                         ? args[++i] : "true";
@@ -160,6 +170,9 @@ public sealed class CliOptions
             case "maxnewtokens": o.MaxNewTokens = ParseInt(key, value); break;
             case "minnewtokens": o.MinNewTokens = ParseInt(key, value); break;
             case "seed": o.Seed = long.Parse(value, CultureInfo.InvariantCulture); break;
+            case "streaming": o.Streaming = ParseBool(key, value); break;
+            case "chunksize": o.ChunkSize = ParseInt(key, value); break;
+            case "context": o.Context = ParseInt(key, value); break;
             default: throw new ArgumentException($"未知参数 --{key}");
         }
     }

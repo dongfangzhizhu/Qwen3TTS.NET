@@ -389,7 +389,7 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
                 frames, frames_s, frames > 0 ? frames_s * 1000.0 / frames : 0.0,
                 (double)(clock() - t_voc) / CLOCKS_PER_SEC);
     }
-    free(dec_codes);
+    if (dec_codes != codes) free(dec_codes); /* ICL 时是独立缓冲，否则与 codes 同一块 */
     free(codes);
     if (st != QTTS_OK) return st;
 

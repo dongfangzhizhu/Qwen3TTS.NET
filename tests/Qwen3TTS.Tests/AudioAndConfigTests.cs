@@ -157,4 +157,32 @@ public sealed class AudioAndConfigTests
 
         Assert.That(config.ToJson(), Does.Contain("\"dtype\":\"fp16\""));
     }
+
+    [Test]
+    public void AudioChunk_ToPcm16_ClampsAndLittleEndian()
+    {
+        var chunk = new AudioChunk(new[] { 0f, 1f, -1f, 2f, -2f }, 24000);
+        byte[] pcm = chunk.ToPcm16();
+
+        Assert.That(pcm.Length, Is.EqualTo(10));
+        Assert.That(BitConverter.ToInt16(pcm, 0), Is.EqualTo(0));
+        Assert.That(BitConverter.ToInt16(pcm, 2), Is.EqualTo(32767));
+        Assert.That(BitConverter.ToInt16(pcm, 4), Is.EqualTo(-32768));
+        Assert.That(BitConverter.ToInt16(pcm, 6), Is.EqualTo(32767));
+        Assert.That(BitConverter.ToInt16(pcm, 8), Is.EqualTo(-32768));
+        Assert.That(chunk.Count, Is.EqualTo(5));
+    }
+
+    [Test]
+    public void StreamingWavHeader_HasUnknownDataLength()
+    {
+        byte[] header = Qwen3TtsClient.StreamingWavHeader(24000);
+
+        Assert.That(header.Length, Is.EqualTo(44));
+        Assert.That(Encoding.ASCII.GetString(header, 0, 4), Is.EqualTo("RIFF"));
+        Assert.That(Encoding.ASCII.GetString(header, 8, 4), Is.EqualTo("WAVE"));
+        Assert.That(Encoding.ASCII.GetString(header, 36, 4), Is.EqualTo("data"));
+        Assert.That(BitConverter.ToUInt32(header, 40), Is.EqualTo(uint.MaxValue));
+        Assert.That(BitConverter.ToInt32(header, 24), Is.EqualTo(24000));
+    }
 }

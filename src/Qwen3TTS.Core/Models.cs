@@ -72,6 +72,27 @@ public sealed class AudioInfo
     public long SizeBytes { get; set; }
 }
 
+/// <summary>流式合成吐出的一段 PCM（float32 mono）。</summary>
+public sealed record AudioChunk(float[] Samples, int SampleRate)
+{
+    public int Count => Samples.Length;
+
+    /// <summary>转换为 16-bit PCM 字节，供 WAV/HTTP 流式写入。</summary>
+    public byte[] ToPcm16()
+    {
+        var bytes = new byte[Samples.Length * 2];
+        for (int i = 0; i < Samples.Length; ++i)
+        {
+            float v = Samples[i];
+            if (v > 1f) v = 1f; else if (v < -1f) v = -1f;
+            short s = (short)(v < 0 ? v * 32768 : v * 32767);
+            bytes[2 * i] = (byte)(s & 0xff);
+            bytes[2 * i + 1] = (byte)((s >> 8) & 0xff);
+        }
+        return bytes;
+    }
+}
+
 /// <summary>合成请求。temperature 为 0 表示 greedy（确定性，便于复现）。</summary>
 public sealed class SynthesisRequest
 {

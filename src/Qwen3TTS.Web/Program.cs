@@ -86,6 +86,46 @@ app.MapPost("/api/tts", (TtsRequest req) =>
         return audio;
     }));
 
+// 流式文本转语音：生成过程中逐块输出 16-bit PCM WAV 字节，浏览器可边下边播。
+app.MapPost("/api/tts/stream", async Task<IResult> (HttpContext context, TtsRequest req) =>
+{
+    try
+    {
+        var request = req.ToSynthesisRequest();
+        string model = req.ModelKey ?? "custom_voice";
+        context.Response.StatusCode = StatusCodes.Status200OK;
+        context.Response.ContentType = "audio/wav";
+        context.Response.Headers.CacheControl = "no-store";
+        // 未知总长度：先写 RIFF 头（data 长度 = 0xFFFFFFFF），随后逐块 flush。
+        await context.Response.Body.WriteAsync(
+            Qwen3TtsClient.StreamingWavHeader(24000), context.RequestAborted);
+        await context.Response.Body.FlushAsync(context.RequestAborted);
+
+        long samples = 0;
+        await foreach (AudioChunk chunk in client.SynthesizeStreamAsync(
+                           request, req.ChunkSize, req.Context, model, context.RequestAborted)
+                           .ConfigureAwait(false))
+        {
+            byte[] pcm = chunk.ToPcm16();
+            await context.Response.Body.WriteAsync(pcm, context.RequestAborted);
+            await context.Response.Body.FlushAsync(context.RequestAborted);
+            samples += chunk.Count;
+        }
+        Console.Error.WriteLine($"[stream] 完成: {samples} samples, chunk={req.ChunkSize}, context={req.Context}");
+    }
+    catch (Exception exc) when (!context.Response.HasStarted)
+    {
+        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        return Results.Json(new { ok = false, error = exc.Message }, jsonOptions);
+    }
+    catch (Exception exc)
+    {
+        // 响应已开始，无法改写状态码；仅记录中断原因并结束流。
+        Console.Error.WriteLine($"[stream] 中断: {exc.Message}");
+    }
+    return Results.Empty;
+});
+
 // 逐句批量：每行一句，一行一个 WAV（与 Studio WebUI 语义一致）。
 app.MapPost("/api/tts/batch", (TtsRequest req) =>
     Run(async () =>
@@ -288,6 +328,9 @@ public record SynthesisArgs
     public int MaxNewTokens { get; init; } = SynthesisRequest.DefaultMaxNewTokens;
     public int MinNewTokens { get; init; } = 2;
     public long Seed { get; init; } = 2026;
+    /// <summary>流式参数：每块 codec 帧数 / 滑窗左上下文帧数。</summary>
+    public int ChunkSize { get; init; } = 8;
+    public int Context { get; init; } = 25;
     public bool? SubtalkerDoSample { get; init; }
     public int? SubtalkerTopK { get; init; }
     public float? SubtalkerTopP { get; init; }

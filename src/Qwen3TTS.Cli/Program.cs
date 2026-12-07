@@ -21,6 +21,7 @@ if (args.Length == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "h
 
         通用参数: --model-key --temperature --top-k --top-p --repetition-penalty
                   --max-new-tokens --min-new-tokens --seed
+                  --streaming [--chunk-size 8] [--context 25]   # 边生成边写 WAV
         环境变量: QWEN3TTS_MODEL_ROOT / QWEN3TTS_MODEL_KEY / QWEN3TTS_OUTPUT / QWEN3TTS_DTYPE
         """);
     return 0;
@@ -68,7 +69,19 @@ async Task<object?> ExecuteAsync(CliOptions options)
         "clone" => "base",
         _ => "custom_voice",
     };
-    AudioInfo audio = await client.SynthesizeAsync(options.ToSynthesisRequest(), modelKey);
+    AudioInfo audio;
+    if (options.Streaming)
+    {
+        string path = Path.Combine(client.AudioDir,
+            $"{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.wav");
+        audio = await Qwen3TtsClient.SaveStreamAsync(path,
+            client.SynthesizeStreamAsync(options.ToSynthesisRequest(),
+                                         options.ChunkSize, options.Context, modelKey));
+    }
+    else
+    {
+        audio = await client.SynthesizeAsync(options.ToSynthesisRequest(), modelKey);
+    }
     return new
     {
         audio.Name,
@@ -78,6 +91,7 @@ async Task<object?> ExecuteAsync(CliOptions options)
         audio.SampleRate,
         audio.Peak,
         model = modelKey,
+        streaming = options.Streaming,
     };
 }
 

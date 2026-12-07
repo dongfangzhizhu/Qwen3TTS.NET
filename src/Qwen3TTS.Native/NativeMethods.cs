@@ -30,6 +30,19 @@ internal static partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "qtts_synthesize", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial int Synthesize(IntPtr handle, string requestJson, string outWavPath);
 
+    /// <summary>native 流式 PCM 回调。返回 0 继续，非 0 中止。</summary>
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int PcmChunkCallback(IntPtr samples, nuint count,
+                                           int sampleRate, IntPtr userData);
+
+    /// <summary>流式合成；回调在 native 生成线程上触发。</summary>
+    [DllImport(LibraryName, EntryPoint = "qtts_synthesize_stream",
+               CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int SynthesizeStream(
+        IntPtr handle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string requestJson,
+        int chunkSize, int context, PcmChunkCallback cb, IntPtr userData);
+
     /// <summary>最近一次错误文本（需 FreeString 释放）。</summary>
     [LibraryImport(LibraryName, EntryPoint = "qtts_last_error")]
     internal static partial IntPtr LastError();

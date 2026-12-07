@@ -85,4 +85,31 @@ public sealed class CliParserTests
     {
         Assert.Throws<ArgumentException>(() => CliOptions.ParseServeLine("{\"command\":\"serve\"}"));
     }
+
+    [Test]
+    public void ParseArgs_StreamingOptions()
+    {
+        var bare = CliOptions.ParseArgs(new[] { "tts", "--text", "你好", "--streaming" });
+        Assert.That(bare.Streaming, Is.True);
+        Assert.That(bare.ChunkSize, Is.EqualTo(8));
+        Assert.That(bare.Context, Is.EqualTo(25));
+
+        var explicitValues = CliOptions.ParseArgs(new[]
+        {
+            "tts", "--text", "你好", "--streaming=false", "--chunk-size", "16", "--context", "40"
+        });
+        Assert.That(explicitValues.Streaming, Is.False);
+        Assert.That(explicitValues.ChunkSize, Is.EqualTo(16));
+        Assert.That(explicitValues.Context, Is.EqualTo(40));
+    }
+
+    [Test]
+    public void ParseServeLine_AcceptsStreamingOptions()
+    {
+        var options = CliOptions.ParseServeLine(
+            "{\"command\":\"tts\",\"text\":\"你好\",\"streaming\":true,\"chunkSize\":4,\"context\":10}");
+        Assert.That(options.Streaming, Is.True);
+        Assert.That(options.ChunkSize, Is.EqualTo(4));
+        Assert.That(options.Context, Is.EqualTo(10));
+    }
 }
