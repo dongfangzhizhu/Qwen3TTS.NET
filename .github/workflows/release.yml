@@ -92,6 +92,28 @@ jobs:
         shell: powershell
         run: ./${{ matrix.script }} -Clean
 
+      # ubuntu-latest 目前自带 CMake 4.x（26.04 镜像）。CUDA 13.3 需要新版 CMake
+      # 才能过编译器识别（Windows 上 3.31 是必失败），所以镜像一旦回退就得兜底。
+      - name: Ensure CMake >= 4.5 (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set +e
+          CUR=$(cmake --version | head -1 | awk '{print $3}')
+          MAJ=${CUR%%.*}
+          REST=${CUR#*.}
+          MIN=${REST%%.*}
+          echo "current cmake: $CUR"
+          if [ "$MAJ" -gt 4 ] || { [ "$MAJ" -eq 4 ] && [ "$MIN" -ge 5 ]; }; then
+            echo "cmake $CUR 已满足 >= 4.5"
+            exit 0
+          fi
+          python3 -m pip install --quiet --disable-pip-version-check "cmake>=4.5,<4.6" \
+            || python3 -m pip install --quiet --break-system-packages "cmake>=4.5,<4.6"
+          BIN=$(python3 -c "import cmake,os;print(os.path.join(os.path.dirname(cmake.__file__),'data','bin'))")
+          echo "$BIN" >> "$GITHUB_PATH"
+          "$BIN/cmake" --version | head -1
+
       - name: Show Linux build environment
         if: runner.os == 'Linux'
         shell: bash
@@ -103,21 +125,29 @@ jobs:
           echo "CUDA_PATH=${CUDA_PATH:-<unset>}"
 
       # 失败时必须把真实报错打进 annotation：公开仓库的 job 日志要 admin 才能下载，
-      # 光看 "exit code 2" 根本无法定位（_putenv_s 那次就是这么卡的）。
+      # 光看 "exit code 2" 根本无法定位。
+      #
+      # 注意：GitHub 的 bash 默认带 `-e -o pipefail`，一旦构建命令失败就立刻中止，
+      # 后面的诊断代码根本不会执行 —— #14 就是这么白跑了一轮（只留下一条
+      # "exit code 2"）。所以这里必须显式 `set +e`，自己判 rc。
       - name: Build native (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          set -o pipefail
-          bash ./${{ matrix.script }} 2>&1 | tee /tmp/native-build.log
-          rc=${PIPESTATUS[0]}
+          set +e
+          bash ./${{ matrix.script }} > /tmp/native-build.log 2>&1
+          rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "::error::Linux native build failed (exit $rc)"
-            tail -n 40 /tmp/native-build.log | while IFS= read -r line; do
-              [ -n "$line" ] && echo "::error::$line"
-            done
+            # annotation 每个 level 上限 10 条，所以压缩成两条单行消息。
+            ERR=$(grep -iE 'error|fatal|cannot|not found|No such file|unsupported|undefined reference' \
+                  /tmp/native-build.log | tail -n 15 | tr '\n' ' ' | tr -s ' ' | cut -c1-3000)
+            TAIL=$(tail -n 15 /tmp/native-build.log | tr '\n' ' ' | tr -s ' ' | cut -c1-3000)
+            echo "::error::ERROR LINES: ${ERR}"
+            echo "::error::LOG TAIL: ${TAIL}"
             exit "$rc"
           fi
+          tail -n 5 /tmp/native-build.log
 
       - uses: actions/upload-artifact@v4
         with:
