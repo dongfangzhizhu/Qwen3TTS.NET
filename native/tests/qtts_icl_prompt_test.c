@@ -18,9 +18,13 @@
 #ifdef _WIN32
 #include <direct.h>
 #define QTTS_MKDIR(p) _mkdir(p)
+/* UCRT 会缓存环境变量；必须用 CRT 自己的 _putenv_s 同步缓存，
+ * 否则 DLL 内的 getenv 看不到本次设置。 */
+#define QTTS_SETENV(k, v) _putenv_s((k), (v))
 #else
 #include <sys/stat.h>
 #define QTTS_MKDIR(p) mkdir((p), 0777)
+#define QTTS_SETENV(k, v) setenv((k), (v), 1)
 #endif
 
 static int read_codes_bin(const char* path, int** out, int* out_frames, int* out_groups)
@@ -67,7 +71,7 @@ int main(int argc, char** argv)
 
     char dump_prompt[1200];
     snprintf(dump_prompt, sizeof(dump_prompt), "%s/prompt.bin", out_dir);
-    _putenv_s("QTTS_DUMP_PROMPT", dump_prompt);
+    QTTS_SETENV("QTTS_DUMP_PROMPT", dump_prompt);
 
     qtts_gpu_t* gpu = NULL;
     qtts_model_t* model = NULL;
