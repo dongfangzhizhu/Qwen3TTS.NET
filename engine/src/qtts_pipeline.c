@@ -156,6 +156,82 @@ static void maybe_dump_codes(const char* path, const int* codes, int frames,
     }
 }
 
+/* ---------------------------------------------------------- 流式 PCM 吐出 */
+/* 与 qtts_vocoder_decode_chunked 同一混合策略，但按「已生成帧数」增量调用，
+ * 使音频在生成过程中即可吐出。dec_codes 含 ICL 参考段前缀（n_ref 帧）。 */
+typedef struct {
+    qtts_vocoder_t* voc;
+    const int* dec_codes;
+    int groups;
+    int n_ref;          /* ICL 参考段帧数，非 ICL 为 0 */
+    int chunk;          /* 每块新增帧数 */
+    int context;        /* 左上下文帧数 */
+    int calibration;    /* max(chunk, context) */
+    int emitted;        /* 已吐出的生成帧数 */
+    size_t prev_gen_len;/* 阶段1 已吐出的样本位置（含参考段偏移） */
+    double spf;         /* 每生成帧样本数 */
+    int spf_valid;
+    qtts_pcm_chunk_cb cb;
+    void* ud;
+    int sample_rate;
+} qtts_stream_state_t;
+
+static qtts_status_t stream_emit(qtts_stream_state_t* s, int frames_now, int n_new)
+{
+    const int n_total_dec = s->n_ref + frames_now;
+    float* audio = NULL;
+    size_t naudio = 0;
+    const float* new_audio = NULL;
+    size_t n_new_audio = 0;
+    qtts_status_t st;
+
+    if (!s->spf_valid) {
+        /* 阶段1：累积全量解码，吐出相对上次的新增尾部。 */
+        st = qtts_vocoder_decode(s->voc, s->dec_codes, n_total_dec, &audio, &naudio);
+        if (st != QTTS_OK) return st;
+        size_t ref_samples = 0;
+        if (s->n_ref > 0 && n_total_dec > 0) {
+            ref_samples = (size_t)((double)s->n_ref / (double)n_total_dec * (double)naudio);
+        }
+        if (s->prev_gen_len < ref_samples) s->prev_gen_len = ref_samples;
+        if (s->prev_gen_len > naudio) s->prev_gen_len = naudio;
+        new_audio = audio + s->prev_gen_len;
+        n_new_audio = naudio - s->prev_gen_len;
+        s->prev_gen_len = naudio;
+        if (frames_now >= s->calibration && naudio > ref_samples) {
+            s->spf = (double)(naudio - ref_samples) / (double)frames_now;
+            s->spf_valid = 1;
+        }
+    } else {
+        /* 阶段2：滑窗解码，裁掉左上下文对应样本。 */
+        int ctx_start = n_total_dec - n_new - s->context;
+        if (ctx_start < 0) ctx_start = 0;
+        const int win_len = n_total_dec - ctx_start;
+        st = qtts_vocoder_decode(s->voc,
+                                 s->dec_codes + (size_t)ctx_start * (size_t)s->groups,
+                                 win_len, &audio, &naudio);
+        if (st != QTTS_OK) return st;
+        const int n_ctx = win_len - n_new;
+        if (n_ctx > 0) {
+            size_t ctx_samples = (size_t)llround((double)n_ctx * s->spf);
+            if (ctx_samples > naudio) ctx_samples = naudio;
+            new_audio = audio + ctx_samples;
+            n_new_audio = naudio - ctx_samples;
+        } else {
+            new_audio = audio;
+            n_new_audio = naudio;
+        }
+    }
+
+    int cb_rc = 0;
+    if (n_new_audio > 0) {
+        cb_rc = s->cb(new_audio, n_new_audio, s->sample_rate, s->ud);
+    }
+    free(audio);
+    if (cb_rc != 0) return (qtts_status_t)cb_rc;
+    return QTTS_OK;
+}
+
 static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
                                    qtts_gpu_t* gpu,
                                    const qtts_generate_request_t* req,
@@ -219,27 +295,81 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
     int* codes = (int*)malloc((size_t)max_frames * groups * sizeof(int));
     if (!codes) { qtts_decode_ctx_destroy(ctx); return QTTS_E_OOM; }
 
-    int frames = 0;
+    /* 流式准备：dec_codes 前缀放 ICL 参考码，生成帧逐帧追加；
+     * 非 ICL 时直接复用 codes，零额外拷贝。 */
+    const int streaming = req->on_pcm_chunk && req->stream_chunk_size > 0;
+    qtts_stream_state_t stream_state;
+    int* dec_codes = NULL;
+    if (streaming) {
+        if (n_ref_frames > 0 && ref_codes) {
+            dec_codes = (int*)malloc((size_t)(n_ref_frames + max_frames) * groups * sizeof(int));
+            if (!dec_codes) { free(codes); qtts_decode_ctx_destroy(ctx); return QTTS_E_OOM; }
+            memcpy(dec_codes, ref_codes, (size_t)n_ref_frames * groups * sizeof(int));
+        }
+        const int context = req->stream_context > 0 ? req->stream_context : 25;
+        memset(&stream_state, 0, sizeof(stream_state));
+        stream_state.voc = voc;
+        stream_state.dec_codes = dec_codes ? dec_codes : codes;
+        stream_state.groups = groups;
+        stream_state.n_ref = dec_codes ? n_ref_frames : 0;
+        stream_state.chunk = req->stream_chunk_size;
+        stream_state.context = context;
+        stream_state.calibration = context > req->stream_chunk_size
+                                   ? context : req->stream_chunk_size;
+        stream_state.cb = req->on_pcm_chunk;
+        stream_state.ud = req->on_pcm_chunk_ud;
+        stream_state.sample_rate = cfg->output_sample_rate > 0 ? cfg->output_sample_rate : 24000;
+    }
+
+    int frames = 0;      /* 含 EOS 帧，供 codes dump 与既有非流式路径使用 */
+    int gen_frames = 0;  /* 不含 EOS，流式解码只吐出这些帧 */
     clock_t t_frames = clock();
     for (int f = 0; f < max_frames; ++f) {
         int* row = codes + (size_t)f * groups;
         st = qtts_decode_frame(ctx, row, groups);
         if (st != QTTS_OK) break;
         ++frames;
-        if (row[0] == cfg->codec_eos_token_id) break;
+        if (row[0] == cfg->codec_eos_token_id) break;  /* EOS 帧不参与解码 */
+        ++gen_frames;
+
+        if (streaming) {
+            if (dec_codes) {
+                memcpy(dec_codes + (size_t)(stream_state.n_ref + f) * groups,
+                       row, (size_t)groups * sizeof(int));
+            }
+            if (gen_frames - stream_state.emitted >= stream_state.chunk) {
+                st = stream_emit(&stream_state, gen_frames, gen_frames - stream_state.emitted);
+                if (st != QTTS_OK) break;
+                stream_state.emitted = gen_frames;
+            }
+        }
     }
     double frames_s = (double)(clock() - t_frames) / CLOCKS_PER_SEC;
     qtts_decode_ctx_destroy(ctx);
-    if (st != QTTS_OK) { free(codes); return st; }
-    if (frames <= 0) { free(codes); return QTTS_E_MODEL; }
+    if (st != QTTS_OK || frames <= 0) {
+        free(dec_codes); free(codes);
+        return st != QTTS_OK ? st : QTTS_E_MODEL;
+    }
 
     maybe_dump_codes(getenv("QTTS_DUMP_CODES"), codes, frames, groups, ids, n_ids,
                      n_ins > 0 ? ins_ids : NULL, n_ins);
 
-    /* ICL 声码器拼接：上游把 ref_code 前置到生成 codes 一起解码，让参考段与
-     * 生成段在同一声码器上下文中连续，再按 ref_len / total_len 裁掉前段。
-     * 非 ICL 路径直接使用生成 codes，行为与改动前完全一致。 */
-    int* dec_codes = codes;
+    if (streaming) {
+        /* 尾块：EOS 或帧上限处吐出不足 chunk 的剩余帧。 */
+        if (gen_frames > stream_state.emitted) {
+            st = stream_emit(&stream_state, gen_frames, gen_frames - stream_state.emitted);
+        }
+        free(dec_codes);
+        free(codes);
+        if (st != QTTS_OK) return st;
+        out->samples = NULL;
+        out->count = 0;
+        out->sample_rate = stream_state.sample_rate;
+        return QTTS_OK;
+    }
+
+    /* 非流式：整段解码，行为与改动前完全一致。 */
+    dec_codes = codes;
     int dec_frames = frames;
     if (n_ref_frames > 0 && ref_codes) {
         dec_frames = n_ref_frames + frames;
@@ -259,7 +389,7 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
                 frames, frames_s, frames > 0 ? frames_s * 1000.0 / frames : 0.0,
                 (double)(clock() - t_voc) / CLOCKS_PER_SEC);
     }
-    if (dec_codes != codes) free(dec_codes);
+    free(dec_codes);
     free(codes);
     if (st != QTTS_OK) return st;
 

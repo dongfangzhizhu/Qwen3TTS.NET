@@ -196,6 +196,80 @@ const char* qtts_doctor(QttsHandle* handle)
     return dup_string(buffer);
 }
 
+/* request JSON → 生成请求。结果里的字符串指针指向 root，调用方须在 root 存活期间使用。 */
+static qtts_status_t parse_request(cJSON* root, qtts_generate_request_t* req)
+{
+    memset(req, 0, sizeof(*req));
+    /* 独立采样参数缺省为「继承 talker」，不能用 0 填充。 */
+    req->subtalker_dosample = -1;
+    req->subtalker_top_k = -1;
+    req->subtalker_top_p = -1.0f;
+    req->subtalker_temperature = -1.0f;
+    req->min_new_tokens = 2;
+    const cJSON* n;
+
+#define GET_STR(field, key)                                                    \
+    do {                                                                       \
+        n = cJSON_GetObjectItemCaseSensitive(root, key);                        \
+        req->field = (n && cJSON_IsString(n)) ? n->valuestring : NULL;           \
+    } while (0)
+#define GET_NUM(field, key, default_value)                                     \
+    do {                                                                       \
+        n = cJSON_GetObjectItemCaseSensitive(root, key);                        \
+        req->field = (n && cJSON_IsNumber(n)) ? (float)n->valuedouble            \
+                                             : (default_value);                 \
+    } while (0)
+
+    GET_STR(text, "text");
+    GET_STR(language, "language");
+    GET_STR(ref_audio_path, "ref_audio");
+    GET_STR(ref_text, "ref_text");
+    /* ICL 音色复刻：需要 ref_audio + ref_text，走 ref_code 语义 token 提示。 */
+    n = cJSON_GetObjectItemCaseSensitive(root, "icl_mode");
+    req->icl_mode = (n && cJSON_IsBool(n) && cJSON_IsTrue(n)) ? 1 : 0;
+    GET_STR(instruct, "instruct");
+    GET_STR(speaker, "speaker");
+    GET_NUM(temperature, "temperature", 0.9f);
+    n = cJSON_GetObjectItemCaseSensitive(root, "top_k");
+    req->top_k = (n && cJSON_IsNumber(n)) ? (int)n->valuedouble : 50;
+    GET_NUM(top_p, "top_p", 1.0f);
+    GET_NUM(repetition_penalty, "repetition_penalty", 1.05f);
+    n = cJSON_GetObjectItemCaseSensitive(root, "max_new_tokens");
+    req->max_new_tokens = (n && cJSON_IsNumber(n)) ? (int)n->valuedouble : 2048;
+    n = cJSON_GetObjectItemCaseSensitive(root, "seed");
+    req->seed = (n && cJSON_IsNumber(n)) ? (uint64_t)n->valuedouble : 2026u;
+    n = cJSON_GetObjectItemCaseSensitive(root, "min_new_tokens");
+    if (n && cJSON_IsNumber(n)) req->min_new_tokens = (int)n->valuedouble;
+    n = cJSON_GetObjectItemCaseSensitive(root, "subtalker_dosample");
+    if (n && cJSON_IsBool(n)) req->subtalker_dosample = cJSON_IsTrue(n) ? 1 : 0;
+    n = cJSON_GetObjectItemCaseSensitive(root, "subtalker_top_k");
+    if (n && cJSON_IsNumber(n)) req->subtalker_top_k = (int)n->valuedouble;
+    GET_NUM(subtalker_top_p, "subtalker_top_p", -1.0f);
+    GET_NUM(subtalker_temperature, "subtalker_temperature", -1.0f);
+#undef GET_STR
+#undef GET_NUM
+
+    if (!req->text || !*req->text) { set_error("text is required"); return QTTS_E_INVALID_ARG; }
+    if (!req->language) req->language = "Chinese";
+    return QTTS_OK;
+}
+
+/* 按 model_key 分发到对应生成路线。 */
+static qtts_status_t run_generate(QttsHandle* handle, qtts_generate_request_t* req,
+                                  qtts_audio_t* audio)
+{
+    if (!strcmp(handle->model_key, "voice_design")) {
+        return qtts_generate_voice_design(handle->model, handle->voc,
+                                          handle->gpu, req, audio);
+    }
+    if (!strcmp(handle->model_key, "custom_voice") ||
+        !strcmp(handle->model_key, "custom_voice_small")) {
+        return qtts_generate_custom_voice(handle->model, handle->voc,
+                                          handle->gpu, req, audio);
+    }
+    return qtts_generate_clone(handle->model, handle->voc, handle->gpu, req, audio);
+}
+
 int qtts_synthesize(QttsHandle* handle, const char* request_json, const char* out_wav_path)
 {
     if (!handle || !request_json || !out_wav_path) {
@@ -208,74 +282,12 @@ int qtts_synthesize(QttsHandle* handle, const char* request_json, const char* ou
     if (!root) { set_error("invalid request JSON"); return QTTS_E_PARSE; }
 
     qtts_generate_request_t req;
-    memset(&req, 0, sizeof(req));
-    /* 独立采样参数缺省为「继承 talker」，不能用 0 填充。 */
-    req.subtalker_dosample = -1;
-    req.subtalker_top_k = -1;
-    req.subtalker_top_p = -1.0f;
-    req.subtalker_temperature = -1.0f;
-    req.min_new_tokens = 2;
-    const cJSON* n;
-
-#define GET_STR(field, key)                                                    \
-    do {                                                                       \
-        n = cJSON_GetObjectItemCaseSensitive(root, key);                        \
-        req.field = (n && cJSON_IsString(n)) ? n->valuestring : NULL;           \
-    } while (0)
-#define GET_NUM(field, key, default_value)                                     \
-    do {                                                                       \
-        n = cJSON_GetObjectItemCaseSensitive(root, key);                        \
-        req.field = (n && cJSON_IsNumber(n)) ? (float)n->valuedouble            \
-                                             : (default_value);                 \
-    } while (0)
-
-    GET_STR(text, "text");
-    GET_STR(language, "language");
-    GET_STR(ref_audio_path, "ref_audio");
-    GET_STR(ref_text, "ref_text");
-    /* ICL 音色复刻：需要 ref_audio + ref_text，走 ref_code 语义 token 提示；
-     * 缺省 false 保持既有 x-vector 克隆行为。 */
-    n = cJSON_GetObjectItemCaseSensitive(root, "icl_mode");
-    req.icl_mode = (n && cJSON_IsBool(n) && cJSON_IsTrue(n)) ? 1 : 0;
-    GET_STR(instruct, "instruct");
-    GET_STR(speaker, "speaker");
-    GET_NUM(temperature, "temperature", 0.9f);
-    n = cJSON_GetObjectItemCaseSensitive(root, "top_k");
-    req.top_k = (n && cJSON_IsNumber(n)) ? (int)n->valuedouble : 50;
-    GET_NUM(top_p, "top_p", 1.0f);
-    GET_NUM(repetition_penalty, "repetition_penalty", 1.05f);
-    n = cJSON_GetObjectItemCaseSensitive(root, "max_new_tokens");
-    req.max_new_tokens = (n && cJSON_IsNumber(n)) ? (int)n->valuedouble : 2048;
-    n = cJSON_GetObjectItemCaseSensitive(root, "seed");
-    req.seed = (n && cJSON_IsNumber(n)) ? (uint64_t)n->valuedouble : 2026u;
-    n = cJSON_GetObjectItemCaseSensitive(root, "min_new_tokens");
-    if (n && cJSON_IsNumber(n)) req.min_new_tokens = (int)n->valuedouble;
-    n = cJSON_GetObjectItemCaseSensitive(root, "subtalker_dosample");
-    if (n && cJSON_IsBool(n)) req.subtalker_dosample = cJSON_IsTrue(n) ? 1 : 0;
-    n = cJSON_GetObjectItemCaseSensitive(root, "subtalker_top_k");
-    if (n && cJSON_IsNumber(n)) req.subtalker_top_k = (int)n->valuedouble;
-    GET_NUM(subtalker_top_p, "subtalker_top_p", -1.0f);
-    GET_NUM(subtalker_temperature, "subtalker_temperature", -1.0f);
-#undef GET_STR
-#undef GET_NUM
-
-    if (!req.text || !*req.text) { cJSON_Delete(root); set_error("text is required"); return QTTS_E_INVALID_ARG; }
-    if (!req.language) req.language = "Chinese";
+    qtts_status_t st = parse_request(root, &req);
+    if (st != QTTS_OK) { cJSON_Delete(root); return st; }
 
     /* Select the pipeline by model key until voice-design weights are loaded. */
     qtts_audio_t audio = {0};
-    qtts_status_t st;
-    if (!strcmp(handle->model_key, "voice_design")) {
-        st = qtts_generate_voice_design(handle->model, handle->voc,
-                                        handle->gpu, &req, &audio);
-    } else if (!strcmp(handle->model_key, "custom_voice") ||
-               !strcmp(handle->model_key, "custom_voice_small")) {
-        st = qtts_generate_custom_voice(handle->model, handle->voc,
-                                        handle->gpu, &req, &audio);
-    } else {
-        st = qtts_generate_clone(handle->model, handle->voc,
-                                 handle->gpu, &req, &audio);
-    }
+    st = run_generate(handle, &req, &audio);
     cJSON_Delete(root);
     if (st != QTTS_OK) {
         snprintf(g_last_error, sizeof(g_last_error), "generation failed: %s", qtts_status_name(st));
@@ -286,6 +298,52 @@ int qtts_synthesize(QttsHandle* handle, const char* request_json, const char* ou
     qtts_audio_free(&audio);
     if (st != QTTS_OK) {
         snprintf(g_last_error, sizeof(g_last_error), "WAV write failed: %s", qtts_status_name(st));
+    }
+    return st;
+}
+
+typedef struct {
+    qtts_native_pcm_cb cb;
+    void* user_data;
+} stream_cb_ctx_t;
+
+static qtts_status_t stream_cb_adapter(const float* pcm, size_t n_samples,
+                                       int sample_rate, void* ud)
+{
+    stream_cb_ctx_t* ctx = (stream_cb_ctx_t*)ud;
+    int rc = ctx->cb(pcm, n_samples, sample_rate, ctx->user_data);
+    return rc == 0 ? QTTS_OK : QTTS_E_CANCELLED;
+}
+
+int qtts_synthesize_stream(QttsHandle* handle, const char* request_json,
+                           int chunk_size, int context,
+                           qtts_native_pcm_cb cb, void* user_data)
+{
+    if (!handle || !request_json || !cb) {
+        set_error("stream synthesize requires handle, request_json and cb");
+        return QTTS_E_INVALID_ARG;
+    }
+    set_error("");
+    cJSON* root = cJSON_Parse(request_json);
+    if (!root) { set_error("invalid request JSON"); return QTTS_E_PARSE; }
+
+    qtts_generate_request_t req;
+    qtts_status_t st = parse_request(root, &req);
+    if (st != QTTS_OK) { cJSON_Delete(root); return st; }
+
+    req.stream_chunk_size = chunk_size > 0 ? chunk_size : 8;
+    req.stream_context = context > 0 ? context : 25;
+    stream_cb_ctx_t ctx = { cb, user_data };
+    req.on_pcm_chunk = stream_cb_adapter;
+    req.on_pcm_chunk_ud = &ctx;
+
+    /* 流式路径音频全部经回调交付，audio 保持为空。 */
+    qtts_audio_t audio = {0};
+    st = run_generate(handle, &req, &audio);
+    cJSON_Delete(root);
+    if (st != QTTS_OK) {
+        snprintf(g_last_error, sizeof(g_last_error), "stream generation failed: %s",
+                 qtts_status_name(st));
     }
     return st;
 }

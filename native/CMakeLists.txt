@@ -222,6 +222,21 @@ if(QTTS_BUILD_TESTS)
       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
 
+  # 流式端到端：C ABI 回调 chunk vs 已验证的分块声码器输出。
+  add_executable(qtts_stream_e2e_test tests/qtts_stream_e2e_test.c)
+  if(MSVC)
+    target_compile_options(qtts_stream_e2e_test PRIVATE ${QTTS_UTF8_OPTS})
+  endif()
+  target_include_directories(qtts_stream_e2e_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src)
+  target_link_libraries(qtts_stream_e2e_test PRIVATE Qwen3TTSNative qtts_engine)
+  set_target_properties(qtts_stream_e2e_test PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_DEBUG "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
+
   # dtype 配置项：bf16/fp16/fp32 三种驻留精度都要能合成有效音频。
   add_executable(qtts_dtype_test tests/qtts_dtype_test.c)
   if(MSVC)

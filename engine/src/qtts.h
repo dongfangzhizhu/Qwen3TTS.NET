@@ -26,6 +26,7 @@ typedef enum {
     QTTS_E_MODEL = 5,
     QTTS_E_UNSUPPORTED = 6,
     QTTS_E_OOM = 7,
+    QTTS_E_CANCELLED = 8, /* 流式回调请求中止 */
 } qtts_status_t;
 
 const char* qtts_status_name(qtts_status_t status);
@@ -186,6 +187,10 @@ const qtts_device_tensor_t* qtts_model_small_to_mtp_w(const qtts_model_t* model)
 const qtts_device_tensor_t* qtts_model_small_to_mtp_b(const qtts_model_t* model);
 
 /* ---------------------------------------------------------------- pipeline */
+/* 流式 PCM 回调：返回 QTTS_OK 继续，非 0 中止生成。pcm 仅在回调期间有效。 */
+typedef qtts_status_t (*qtts_pcm_chunk_cb)(const float* pcm, size_t n_samples,
+                                           int sample_rate, void* user_data);
+
 typedef struct {
     const char* text;
     const char* language;
@@ -207,6 +212,13 @@ typedef struct {
     int subtalker_top_k;
     float subtalker_top_p;
     float subtalker_temperature;
+    /* 流式输出：on_pcm_chunk 非空且 chunk_size>0 时，每生成 chunk_size 帧
+     * 即解码并通过回调吐出新增 PCM（不等整段生成结束）。context 为滑窗
+     * 左上下文帧数，缺省 25；回调返回非 0 表示调用方请求中止。 */
+    int stream_chunk_size;
+    int stream_context;
+    qtts_pcm_chunk_cb on_pcm_chunk;
+    void* on_pcm_chunk_ud;
 } qtts_generate_request_t;
 
 typedef struct {

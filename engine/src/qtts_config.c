@@ -205,6 +205,7 @@ const char* qtts_status_name(qtts_status_t status)
         case QTTS_E_MODEL: return "EMODEL";
         case QTTS_E_UNSUPPORTED: return "EUNSUPPORTED";
         case QTTS_E_OOM: return "EOOM";
+        case QTTS_E_CANCELLED: return "ECANCELLED";
         default: return "EUNKNOWN";
     }
 }

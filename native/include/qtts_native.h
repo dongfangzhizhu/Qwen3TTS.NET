@@ -1,6 +1,8 @@
 #ifndef QTTS_NATIVE_H
 #define QTTS_NATIVE_H
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -49,6 +51,22 @@ QTTS_API const char* qtts_doctor(QttsHandle* handle);
 QTTS_API int qtts_synthesize(QttsHandle* handle,
                              const char* request_json,
                              const char* out_wav_path);
+
+/* Streaming synthesis: PCM chunks are delivered through cb as codec frames
+ * are generated, without waiting for the full utterance to finish.
+ *   pcm        - host float32 mono samples, valid only during the callback
+ *   n_samples  - number of float samples in this chunk
+ *   sample_rate- always 24000
+ *   user_data  - opaque pointer passed through
+ * cb returns 0 to continue, non-zero to cancel generation (rc = 8).
+ * chunk_size <= 0 uses 8 codec frames; context <= 0 uses 25 left-context frames.
+ * Returns 0 on success, non-zero error code on failure. */
+typedef int (*qtts_native_pcm_cb)(const float* pcm, size_t n_samples,
+                                  int sample_rate, void* user_data);
+QTTS_API int qtts_synthesize_stream(QttsHandle* handle,
+                                    const char* request_json,
+                                    int chunk_size, int context,
+                                    qtts_native_pcm_cb cb, void* user_data);
 
 /* Last error text (thread-local). Returns a string to free with qtts_free_string(). */
 QTTS_API const char* qtts_last_error(void);
