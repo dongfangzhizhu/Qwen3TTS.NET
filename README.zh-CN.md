@@ -139,6 +139,15 @@ native 增量吐出与已验证的分块解码器逐样本完全一致。
 只有元数据、没有参考音频的角色无法复用，前端会标注「未固化，不可复用」。
 旧的扁平 `characters/<名称>.json` 仍可读取，但只能给档案元信息，复用时会提示重新固化。
 
+**角色删除**：`DELETE /api/characters/{name}` 会递归删除 `characters/<名称>/`（含
+`character.json`、`reference.wav`、`prompt.qprompt`）并顺带清掉同名旧扁平 json；
+角色不存在时返回可读错误。WebUI 在②复用音色的角色卡片与①音色设计的「删除同名角色」
+都有入口，CLI 用 `qwen3tts character --name 角色名 --delete`。
+
+**路径编码**：角色名可以含中文/空格。引擎所有文件读写都走 `qtts_path_*`（Windows 下
+UTF-8 → UTF-16 后 `_wfopen`），不再用按 ANSI 代码页解释的 `fopen`——旧实现会把中文路径
+按 GBK 配对解码、连路径分隔符一起吞掉，表现为"保存成功后复用报 `rc=2 EIO`"。
+
 ---
 
 ## 架构
@@ -361,6 +370,7 @@ python .parity_codes.py "文本" Chinese serena custom_voice     # native vs tor
   `qtts_icl_prompt_test` + `scripts/verify_icl_prompt.py`（ICL prompt 逐元素对拍）、
   `qtts_prompt_test`（.qprompt round-trip + 音色一致性）、
   `qtts_repeat_test`（同 handle 逐字节可复现 + 帧数/EOS 统计与音频长度自洽 + 截断信号）、
+  `qtts_path_test`（中文/空格路径下 .qprompt 与 WAV 落盘与读回 + 错误串可操作）、
   `scripts/smoke_icl.py`（ICL 端到端）、`samples/Qwen3TTS.BatchSmoke`（逐句批量端到端）。
 
 `.parity_codes.py` 等离线校验脚本属于开发工具，**不随仓库分发**
@@ -399,6 +409,10 @@ WSL 里 .NET 在 `/opt/dotnet`，apphost 找不到运行时时用 `DOTNET_ROOT=/
 - **跨进程/跨引擎重建不做逐字节复现。** 同一 handle 内同 seed 同参考音频逐字节一致；
   但重建 handle 后 cuBLAS 求和顺序随显存布局变化，1 ulp 差异会让采样分叉，
   属数值非确定性（`qtts_repeat_test` 有对应断言与 INFO 输出）。
+- **路径一律 UTF-8。** 引擎内部所有文件读写都走 `qtts_path_*`：Windows 下把 UTF-8
+  转 UTF-16 后调用 `_wfopen` / `_wmkdir`，不再用按 ANSI 代码页解释的 `fopen`。
+  旧实现下，中文角色名的路径会被 GBK 配对解码、甚至把路径分隔符一起吞掉，
+  表现为"保存成功但复用报 `rc=2 EIO`"（`qtts_path_test` 是该缺陷的护栏）。
 - **仅 CUDA**，无 CPU 后端（`qtts_gpu_stub.c` 只保证 C ABI 链路可编译，不产生音频）。
 - **首次调用慢，稳态快。** 换新 DLL 后第一个进程里 `qtts_create` 观测到 48.9 s / 57.3 s，
   同一进程内再调 1.66 s、跨进程再启也回到 1.5~1.7 s。判断是 3.4 GB 权重的冷读盘

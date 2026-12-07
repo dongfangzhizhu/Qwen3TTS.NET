@@ -148,6 +148,17 @@ audio) cannot be reused and the UI marks it "not frozen". Legacy flat
 `characters/<name>.json` profiles remain readable but only carry metadata — reuse tells you to
 re-freeze them.
 
+**Deleting characters.** `DELETE /api/characters/{name}` recursively removes
+`characters/<name>/` (character.json, reference.wav, prompt.qprompt) and also deletes a
+same-named legacy flat json; a missing profile returns a readable error. The WebUI exposes it
+on each card in the reuse panel and via "delete same-named character" in the design panel;
+CLI: `qwen3tts character --name NAME --delete`.
+
+**Path encoding.** Character names may contain Chinese characters and spaces. Every file open
+in the engine goes through `qtts_path_*` (UTF-8 → UTF-16 + `_wfopen` on Windows) instead of
+the ANSI-code-page `fopen`, which used to GBK-pair-decode Chinese paths and even swallow the
+separator — showing up as "save succeeds, reuse fails with `rc=2 EIO`".
+
 ---
 
 ## Architecture
@@ -377,7 +388,8 @@ python .parity_codes.py "文本" Chinese serena custom_voice     # native vs tor
   `qtts_icl_prompt_test` + `scripts/verify_icl_prompt.py` (ICL prompt element-wise, maxdiff
   5.96e-08), `qtts_prompt_test` (.qprompt round-trip + voice parity),
   `qtts_repeat_test` (in-handle bit-exactness, frame/EOS stats vs audio length, truncation
-  signal), `scripts/smoke_icl.py` (end-to-end ICL), `samples/Qwen3TTS.BatchSmoke`
+  signal), `qtts_path_test` (non-ASCII/space paths: .qprompt and WAV round-trip + actionable
+  error strings), `scripts/smoke_icl.py` (end-to-end ICL), `samples/Qwen3TTS.BatchSmoke`
   (end-to-end per-line batch).
 
 The offline parity scripts are development tools and are not distributed in the repository
@@ -419,6 +431,11 @@ the apphost cannot find the runtime.
   audio are bit-identical; after a handle rebuild cuBLAS summation order follows the memory
   layout, and a 1 ulp difference forks the sampler (numerical, not a defect).
   `qtts_repeat_test` asserts the in-handle case and prints the cross-handle case as INFO.
+- **Paths are always UTF-8.** Every file open inside the engine goes through `qtts_path_*`:
+  on Windows the UTF-8 path is converted to UTF-16 and opened with `_wfopen` / `_wmkdir`,
+  never with the ANSI-code-page `fopen`. With the old implementation a Chinese character
+  name got GBK-pair-decoded, swallowing the path separator, which surfaced as
+  "save succeeds but reuse fails with `rc=2 EIO`" (`qtts_path_test` guards this).
 - **CUDA only.** There is no CPU backend; `qtts_gpu_stub.c` only keeps the C ABI linkable.
 - **Cold start is slow, steady state is fast.** With a newly replaced DLL, the first process
   took 48.9 s / 57.3 s for `qtts_create`; a second call in the same process took 1.66 s, and

@@ -39,6 +39,17 @@
 
 验证：`qtts_repeat_test`（同 handle 逐字节一致 + 帧数/EOS 与 WAV 长度自洽 + greedy 截断信号）、Web 端到端（设计 → 保存 `frozen_audio=true` → 复用 2.8 s / `frames=34` / 未截断 → 批量 2 句 → 旧档案给可操作提示 → 覆盖保存成功）、CLI `speak`/`character --rebuild`、单元测试 32/32。
 
+## 缺陷修复（2026-12-07 第三轮）
+
+| 现象 | 根因 | 修复 |
+|---|---|---|
+| 复用已保存角色仍报 `角色合成失败 (rc=2): generation failed: EIO`（中文角色名必现） | MSVC 的 `fopen` 按 **ANSI 代码页（中文环境 CP936/GBK）** 解释 `char*` 路径，而全链路（C ABI / .NET / JSON）传的都是 UTF-8。`characters/二十五岁女性/prompt.qprompt` 的 UTF-8 字节被两两配成 GBK 汉字，末字节还把 `\` 一起吃掉 → 文件被写到上一级目录（实测生成了 `characters/浜屽崄浜斿瞾濂虫€\xE2\x82\xACprompt.qprompt`）；读回时真路径不存在，`fopen` 返回 NULL → `QTTS_E_IO`。`reference.wav` 回退路径同理失败 | 新增 `engine/src/qtts_path.{h,c}`：统一 `qtts_path_fopen` / `qtts_path_mkdir` / `qtts_path_ensure_parent`，Windows 下 `MultiByteToWideChar(CP_UTF8)` → `_wfopen` / `_wmkdir`，POSIX 直接用原生 UTF-8；替换 `qtts_prompt.c`、`qtts_audio_io.c`、`qtts_pipeline.c`、`qtts_config.c`、`qtts_tokenizer.c`、`qtts_safetensors.c`（含 `CreateFileA` → `CreateFileW`）中所有 ANSI 调用 |
+| 出错只知道 `EIO`，不知道哪个文件、为什么打不开 | native 层只把状态码拼进 `qtts_last_error`；细节（路径 + 系统错误码）只打到 stderr | 新增 `qtts_pipeline_last_error()`，`qtts_native.c` 改由 `set_generate_error()` 组装 `generation failed: EIO (<路径>: cannot open ... (errno=2, Win32 error 3))`；`.qprompt` 写入增加 `fflush` + 短写/`ferror` 检查；.NET 在 `SavePrompt` 返回 0 后二次校验目标文件存在，防止"假成功" |
+| 保存的角色无法删除 / 删除无反馈 | `DeleteCharacter` 目录分支删除后不再处理同名旧扁平 json；`DELETE /api/characters/{name}` 返回 `deleted=false` 而不报错；前端 `api()` 抛异常未捕获 | `DeleteCharacter` 同时清理目录与旧扁平 json、空名抛 `ArgumentException`；Web 端角色不存在时抛 `FileNotFoundException`；前端两处删除入口加 try/catch + 状态提示，新增①音色设计「删除同名角色」按钮；CLI 新增 `character --delete` |
+
+验证：`qtts_path_test` 14/14（中文+空格+全角括号路径下 `.qprompt` / WAV 落盘与读回、错误串含路径）、`qtts_prompt_test` bit-exact 零差异、`qtts_repeat_test` 同 handle 三次哈希一致、Web 端到端（中文角色名 `二十五岁女性`：设计 37.4 s → 保存 `has_prompt=true` 且文件正确落在角色目录 → 复用 **2.31 s** `frames=66` 未截断 → 删除 `deleted=true` 目录消失 → 重复删除返回「角色不存在」）、CLI（中文角色名 + 中文输出目录：固化 → `speak` 6.64 s `frames=82` → `--delete` → 再删报错）、仅剩 `reference.wav` 时回退 ICL 正常出声、损坏 prompt 时错误串含完整路径与原因、`dotnet test` 32/32。
+
+
 ## 清单
 
 | # | 缺失能力 | 上游依据 | 当前状态 | 难度 | 关键工作与风险 |
