@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Qwen3TTS.Cli</RootNamespace>
+    <!-- 不能叫 qwen3tts：与 Core 的包 ID Qwen3TTS 大小写不敏感同名会让 NuGet restore 报 Ambiguous project name。 -->
+    <AssemblyName>qtts-cli</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Qwen3TTS.Core/Qwen3TTS.Core.csproj" />
+  </ItemGroup>
+</Project>

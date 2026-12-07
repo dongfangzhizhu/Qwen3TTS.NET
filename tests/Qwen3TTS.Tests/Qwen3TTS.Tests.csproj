@@ -13,5 +13,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Qwen3TTS.Core/Qwen3TTS.Core.csproj" />
     <ProjectReference Include="../../src/Qwen3TTS.Native/Qwen3TTS.Native.csproj" />
+    <ProjectReference Include="../../src/Qwen3TTS.Cli/Qwen3TTS.Cli.csproj" />
   </ItemGroup>
 </Project>
