@@ -292,19 +292,23 @@ jobs:
           fi
 
       # Push 成功不等于包可见：必须真的从 nuget.org 查到才算发布完成。
+      #
+      # 窗口要给足：实测 Push 返回 201 Created 后，flatcontainer 索引仍然要几分钟
+      # 才更新（包页面此时写的是 "This package has not been indexed yet."）。
+      # run #15 就是这样：包已经发出去了，却因为只等 5 分钟而把 job 判成失败。
       - name: Verify published package on nuget.org
         shell: bash
         run: |
           set -euo pipefail
           V="${{ steps.ver.outputs.version }}"
           URL="https://api.nuget.org/v3-flatcontainer/qwen3tts/index.json"
-          for i in $(seq 1 20); do
+          for i in $(seq 1 60); do
             if curl -fsS "$URL" 2>/dev/null | grep -q "\"$V\""; then
               echo "package Qwen3TTS $V is visible on nuget.org"
               exit 0
             fi
-            echo "waiting for nuget.org index ($i/20)..."
+            echo "waiting for nuget.org index ($i/60, ~$((i * 15 / 60)) min)..."
             sleep 15
           done
-          echo "::error::Qwen3TTS $V not visible on nuget.org after push; check the Push step output"
+          echo "::error::Qwen3TTS $V not visible on nuget.org after 15 min; check the Push step output"
           exit 1
