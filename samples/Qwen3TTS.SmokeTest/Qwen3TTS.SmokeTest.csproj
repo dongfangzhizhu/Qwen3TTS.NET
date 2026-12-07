@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    独立的控制台消费示例。
+    独立的控制台消费示例 / 验收测试。
     只引 NuGet 包，不引任何 ProjectReference —— 用来证明发布的包里
     托管层 + 双平台原生库是自洽可用的。
   -->
@@ -15,6 +15,6 @@
     <AssemblyName>qtts-smoketest</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Qwen3TTS" Version="0.1.1" />
+    <PackageReference Include="Qwen3TTS" Version="0.2.0" />
   </ItemGroup>
 </Project>
