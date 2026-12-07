@@ -191,6 +191,21 @@ if(QTTS_BUILD_TESTS)
       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
       RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
 
+  # ICL prompt 构造：native build_prompt 与 Python golden 逐元素对拍。
+  add_executable(qtts_icl_prompt_test tests/qtts_icl_prompt_test.c)
+  if(MSVC)
+    target_compile_options(qtts_icl_prompt_test PRIVATE ${QTTS_UTF8_OPTS})
+  endif()
+  target_include_directories(qtts_icl_prompt_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/../engine/src)
+  target_link_libraries(qtts_icl_prompt_test PRIVATE qtts_engine)
+  set_target_properties(qtts_icl_prompt_test PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_DEBUG "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELEASE "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${QTTS_OUTPUT_DIR}"
+      RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${QTTS_OUTPUT_DIR}")
+
   # dtype 配置项：bf16/fp16/fp32 三种驻留精度都要能合成有效音频。
   add_executable(qtts_dtype_test tests/qtts_dtype_test.c)
   if(MSVC)

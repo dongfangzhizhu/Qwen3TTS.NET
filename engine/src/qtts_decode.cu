@@ -622,11 +622,15 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
                                        int language_id, int speaker_id,
                                        const float* speaker_embed,
                                        const int* instruct_ids, int n_instruct,
+                                       const int* ref_ids, int n_ref_ids,
+                                       const int* ref_codes, int n_ref_frames,
                                        const float** out_embeds, int* out_positions)
 {
     if (!ctx || !ids || !out_embeds || !out_positions) return QTTS_E_INVALID_ARG;
     const qtts_model_cfg_t* mcfg = qtts_model_config(ctx->model);
     const int H = mcfg->talker.hidden_size;
+    const bool use_icl = (ref_codes && n_ref_frames > 0);
+    if (use_icl && (!ref_ids || n_ref_ids <= 0)) return QTTS_E_INVALID_ARG;
 
     /* 模板：<im_start><assistant>\n | 正文 T 个 | <im_end>\n<im_start><assistant>\n */
     const int n_text = n_ids - 8;
@@ -640,7 +644,12 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
     const int n_ins = (instruct_ids && n_instruct > 0) ? n_instruct : 0;
     const int base_off = n_ins;             /* instruct 段之后的起始位置 */
     const int text_off = base_off + 3 + segB;   /* 正文段起始位置 */
-    const int n_pos = text_off + (n_text + 1) + 1;
+
+    const int icl_text_len = use_icl ? (n_ref_ids + n_text + 1) : 0;
+    const int icl_codec_len = use_icl ? (1 + n_ref_frames) : 0;
+    const int n_pos = use_icl
+        ? text_off + icl_text_len + icl_codec_len
+        : text_off + (n_text + 1) + 1;
     if (n_pos > QTTS_PROMPT_CAP) return QTTS_E_INVALID_ARG;
 
     qtts_status_t st;
@@ -648,8 +657,7 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
     int sp_ids[3] = { mcfg->tts_bos_token_id, mcfg->tts_eos_token_id, mcfg->tts_pad_token_id };
     if ((st = text_project(ctx, sp_ids, 3, ctx->specials)) != QTTS_OK) return st;
 
-    /* 0. instruct 段：纯 text_projection，不与任何 codec embedding 相加。
-     *    对应上游 generate() 里的 talker_input_embeds[index].append(instruct 投影)。 */
+    /* 0. instruct 段：纯 text_projection，不与任何 codec embedding 相加。 */
     if (n_ins > 0) {
         if ((st = text_project(ctx, instruct_ids, n_ins, ctx->prompt_embeds)) != QTTS_OK) return st;
     }
@@ -701,8 +709,48 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
                                    cudaMemcpyDeviceToDevice, ctx->stream), "seg B");
     }
 
-    /* C. 正文 T 个位置 + tts_eos 1 个，每个都叠加 codec_pad 的 embedding */
-    {
+    if (use_icl) {
+        /* ICL non_streaming 路径：
+         *   [ref_text + text + eos] + codec_pad
+         *   [codec_bos + ref_code] + tts_pad
+         * 对应上游 generate_icl_prompt(..., non_streaming_mode=True)。 */
+        int combined[QTTS_PROMPT_CAP];
+        if (n_ref_ids + n_text > QTTS_PROMPT_CAP) return QTTS_E_INVALID_ARG;
+        memcpy(combined, ref_ids, (size_t)n_ref_ids * sizeof(int));
+        memcpy(combined + n_ref_ids, ids + 3, (size_t)n_text * sizeof(int));
+        if ((st = text_project(ctx, combined, n_ref_ids + n_text, ctx->tmp_a)) != QTTS_OK) return st;
+        CUDA_CHECK(cudaMemcpyAsync(ctx->tmp_a + (size_t)(n_ref_ids + n_text) * H, ctx->specials + H,
+                                   (size_t)H * sizeof(float),
+                                   cudaMemcpyDeviceToDevice, ctx->stream), "icl eos");
+        if ((st = codec_embed_row(ctx, mcfg->codec_pad_id, ctx->tmp_b)) != QTTS_OK) return st;
+        for (int i = 0; i < icl_text_len; ++i)
+            qtts_gpu_add_inplace(ctx->tmp_a + (size_t)i * H, ctx->tmp_b, H, ctx->stream);
+        CUDA_CHECK(cudaMemcpyAsync(ctx->prompt_embeds + (size_t)text_off * H, ctx->tmp_a,
+                                   (size_t)icl_text_len * H * sizeof(float),
+                                   cudaMemcpyDeviceToDevice, ctx->stream), "icl text");
+
+        const qtts_talker_cfg_t* pc = &mcfg->predictor;
+        if ((st = codec_embed_row(ctx, mcfg->codec_bos_id, ctx->tmp_a)) != QTTS_OK) return st;
+        for (int f = 0; f < n_ref_frames; ++f) {
+            const int* code = ref_codes + (size_t)f * QTTS_MAX_CODE_GROUPS;
+            float* row = ctx->tmp_a + (size_t)(f + 1) * H;
+            if ((st = codec_embed_row(ctx, code[0], row)) != QTTS_OK) return st;
+            for (int g = 1; g < QTTS_MAX_CODE_GROUPS; ++g) {
+                const qtts_device_tensor_t* eg = qtts_model_predictor_codec_embedding(ctx->model, g - 1);
+                if (!eg) return QTTS_E_MODEL;
+                if ((st = qtts_gpu_copy_embedding_row_dt(eg->dptr, (int)eg->dtype,
+                                                         pc->vocab_size, H, code[g],
+                                                         ctx->tmp_b, ctx->stream)) != QTTS_OK) return st;
+                qtts_gpu_add_inplace(row, ctx->tmp_b, H, ctx->stream);
+            }
+        }
+        for (int i = 0; i < icl_codec_len; ++i)
+            qtts_gpu_add_inplace(ctx->tmp_a + (size_t)i * H, ctx->specials + 2 * H, H, ctx->stream);
+        CUDA_CHECK(cudaMemcpyAsync(ctx->prompt_embeds + (size_t)(text_off + icl_text_len) * H,
+                                   ctx->tmp_a, (size_t)icl_codec_len * H * sizeof(float),
+                                   cudaMemcpyDeviceToDevice, ctx->stream), "icl codec");
+    } else {
+        /* C. 正文 T 个位置 + tts_eos 1 个，每个都叠加 codec_pad 的 embedding */
         if ((st = text_project(ctx, ids + 3, n_text, ctx->tmp_a)) != QTTS_OK) return st;
         CUDA_CHECK(cudaMemcpyAsync(ctx->tmp_a + (size_t)n_text * H, ctx->specials + H,
                                    (size_t)H * sizeof(float),
@@ -713,10 +761,8 @@ qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
         CUDA_CHECK(cudaMemcpyAsync(ctx->prompt_embeds + (size_t)text_off * H, ctx->tmp_a,
                                    (size_t)(n_text + 1) * H * sizeof(float),
                                    cudaMemcpyDeviceToDevice, ctx->stream), "seg C");
-    }
 
-    /* D. 末位：tts_pad + codec_bos */
-    {
+        /* D. 末位：tts_pad + codec_bos */
         if ((st = codec_embed_row(ctx, mcfg->codec_bos_id, ctx->tmp_a)) != QTTS_OK) return st;
         qtts_gpu_add_inplace(ctx->tmp_a, ctx->specials + 2 * H, H, ctx->stream);
         CUDA_CHECK(cudaMemcpyAsync(ctx->prompt_embeds + (size_t)(n_pos - 1) * H, ctx->tmp_a,

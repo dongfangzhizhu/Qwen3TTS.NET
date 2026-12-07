@@ -9,6 +9,7 @@
  *   5. 声码器解码成 24 kHz PCM
  */
 #include "qtts.h"
+#include "qtts_codec_encoder.h"
 #include "qtts_decode.h"
 #include "qtts_speaker.h"
 #include "qtts_vocoder.h"
@@ -159,6 +160,8 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
                                    qtts_gpu_t* gpu,
                                    const qtts_generate_request_t* req,
                                    const float* speaker_embed,
+                                   const int* ref_codes, int n_ref_frames,
+                                   const int* ref_ids, int n_ref_ids,
                                    qtts_audio_t* out)
 {
     if (!model || !voc || !gpu || !req || !req->text || !out) return QTTS_E_INVALID_ARG;
@@ -199,6 +202,7 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
     const int spk_id = qtts_config_speaker_id(cfg, req->speaker);
     st = qtts_decode_build_prompt(ctx, ids, n_ids, lang_id, spk_id, speaker_embed,
                                   n_ins > 0 ? ins_ids : NULL, n_ins,
+                                  ref_ids, n_ref_ids, ref_codes, n_ref_frames,
                                   &embeds, &n_pos);
     if (st != QTTS_OK) { qtts_decode_ctx_destroy(ctx); return st; }
 
@@ -232,17 +236,41 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
     maybe_dump_codes(getenv("QTTS_DUMP_CODES"), codes, frames, groups, ids, n_ids,
                      n_ins > 0 ? ins_ids : NULL, n_ins);
 
+    /* ICL 声码器拼接：上游把 ref_code 前置到生成 codes 一起解码，让参考段与
+     * 生成段在同一声码器上下文中连续，再按 ref_len / total_len 裁掉前段。
+     * 非 ICL 路径直接使用生成 codes，行为与改动前完全一致。 */
+    int* dec_codes = codes;
+    int dec_frames = frames;
+    if (n_ref_frames > 0 && ref_codes) {
+        dec_frames = n_ref_frames + frames;
+        dec_codes = (int*)malloc((size_t)dec_frames * groups * sizeof(int));
+        if (!dec_codes) { free(codes); return QTTS_E_OOM; }
+        memcpy(dec_codes, ref_codes, (size_t)n_ref_frames * groups * sizeof(int));
+        memcpy(dec_codes + (size_t)n_ref_frames * groups, codes,
+               (size_t)frames * groups * sizeof(int));
+    }
+
     float* samples = NULL;
     size_t ns = 0;
     clock_t t_voc = clock();
-    st = qtts_vocoder_decode(voc, codes, frames, &samples, &ns);
+    st = qtts_vocoder_decode(voc, dec_codes, dec_frames, &samples, &ns);
     if (getenv("QTTS_PROFILE_TIME")) {
         fprintf(stderr, "[profile] frames=%d frame_loop=%.3fs (%.2f ms/frame) vocoder=%.3fs\n",
                 frames, frames_s, frames > 0 ? frames_s * 1000.0 / frames : 0.0,
                 (double)(clock() - t_voc) / CLOCKS_PER_SEC);
     }
+    if (dec_codes != codes) free(dec_codes);
     free(codes);
     if (st != QTTS_OK) return st;
+
+    /* 裁掉参考音频段：cut = ref_len / total_len * wav_len（上游整数截断）。 */
+    if (n_ref_frames > 0 && dec_frames > 0) {
+        size_t cut = (size_t)((double)n_ref_frames / (double)dec_frames * (double)ns);
+        if (cut >= ns) cut = ns ? ns - 1 : 0;
+        memmove(samples, samples + cut, (ns - cut) * sizeof(float));
+        ns -= cut;
+    }
+
     out->samples = samples;
     out->count = ns;
     out->sample_rate = 24000;
@@ -278,6 +306,102 @@ static qtts_speaker_t* speaker_for(qtts_gpu_t* gpu, const char* dir)
 
 /* 参考音频 → 24 kHz mono → 2048 维 x-vector。
  * 只接受 WAV（PCM 8/16/24/32、IEEE float32/64），其余格式由上层转换。 */
+/* ------------------------------------------------ codec encoder 缓存 */
+/* ICL 的 ref_code 提取需加载 speech_tokenizer encoder（约 4M 参数）。
+ * 与 speaker encoder 同理：单进程内模型目录固定，按 (gpu, model_dir) 缓存。 */
+static qtts_codec_encoder_t* g_codec = NULL;
+static qtts_gpu_t* g_codec_gpu = NULL;
+static char g_codec_dir[1024] = "";
+
+static qtts_codec_encoder_t* codec_for(qtts_gpu_t* gpu, const char* dir)
+{
+    if (!dir || !dir[0]) return NULL;
+    if (g_codec && g_codec_gpu == gpu && strcmp(g_codec_dir, dir) == 0) return g_codec;
+
+    if (g_codec) {
+        qtts_codec_encoder_free(g_codec);
+        g_codec = NULL;
+        g_codec_gpu = NULL;
+        g_codec_dir[0] = '\0';
+    }
+    if (qtts_codec_encoder_load(&g_codec, gpu, dir) != QTTS_OK) {
+        g_codec = NULL;
+        return NULL;
+    }
+    g_codec_gpu = gpu;
+    snprintf(g_codec_dir, sizeof(g_codec_dir), "%s", dir);
+    return g_codec;
+}
+
+/* 参考音频 → 24 kHz mono → [frames][16] ref_code。
+ * 帧数上界 ceil(n / 1920)，与 export_icl_golden.py 的 expected_frames 一致。 */
+static qtts_status_t encode_ref_codes(qtts_model_t* model, qtts_gpu_t* gpu,
+                                      const char* wav_path,
+                                      int** out_codes, int* out_frames)
+{
+    *out_codes = NULL;
+    *out_frames = 0;
+    qtts_codec_encoder_t* enc = codec_for(gpu, qtts_model_dir(model));
+    if (!enc) {
+        fprintf(stderr, "[qtts_pipeline] 无法加载 speech_tokenizer encoder (%s)\n",
+                qtts_codec_encoder_last_error());
+        return QTTS_E_MODEL;
+    }
+
+    qtts_audio_t ref;
+    qtts_status_t st = qtts_wav_read(wav_path, &ref);
+    if (st != QTTS_OK) {
+        fprintf(stderr, "[qtts_pipeline] 读取参考音频失败 (%s): %s\n",
+                wav_path, qtts_status_name(st));
+        return st;
+    }
+
+    float* mono = ref.samples;
+    size_t n = ref.count;
+    float* resampled = NULL;
+    if (ref.sample_rate != 24000) {
+        size_t n2 = 0;
+        st = qtts_resample_mono(mono, n, ref.sample_rate, 24000, &resampled, &n2);
+        if (st != QTTS_OK) { qtts_audio_free(&ref); return st; }
+        free(mono);
+        mono = resampled;
+        n = n2;
+    }
+    if (n < 1920) {   /* 至少一帧参考音频 */
+        fprintf(stderr, "[qtts_pipeline] 参考音频过短，无法提取 ref_code\n");
+        if (mono != ref.samples) free(mono);
+        qtts_audio_free(&ref);
+        return QTTS_E_INVALID_ARG;
+    }
+
+    int max_frames = (int)(n / 1920) + 8;
+    int* codes = (int*)malloc((size_t)max_frames * QTTS_CODEC_NQ * sizeof(int));
+    if (!codes) {
+        if (mono != ref.samples) free(mono);
+        qtts_audio_free(&ref);
+        return QTTS_E_OOM;
+    }
+    int frames = 0, quantizers = 0;
+    st = qtts_codec_encode(enc, mono, (int)n, codes, &frames, &quantizers);
+    if (mono != ref.samples) free(mono);
+    qtts_audio_free(&ref);
+    if (st != QTTS_OK) {
+        fprintf(stderr, "[qtts_pipeline] ref_code 编码失败: %s (%s)\n",
+                qtts_status_name(st), qtts_codec_encoder_last_error());
+        free(codes);
+        return st;
+    }
+    if (quantizers != QTTS_CODEC_NQ) {
+        fprintf(stderr, "[qtts_pipeline] ref_code 组数异常: %d\n", quantizers);
+        free(codes);
+        return QTTS_E_MODEL;
+    }
+
+    *out_codes = codes;
+    *out_frames = frames;
+    return QTTS_OK;
+}
+
 static qtts_status_t extract_speaker_embed(qtts_model_t* model, qtts_gpu_t* gpu,
                                            const char* wav_path,
                                            float* out_emb, int emb_dim)
@@ -337,7 +461,7 @@ qtts_status_t qtts_generate_clone(qtts_model_t* model, qtts_vocoder_t* voc,
 
     /* 没有参考音频时退化为 Base 纯文本合成（与上游 x_vector 缺失行为一致） */
     if (!req->ref_audio_path || !req->ref_audio_path[0]) {
-        return generate_base(model, voc, gpu, req, NULL, out);
+        return generate_base(model, voc, gpu, req, NULL, NULL, 0, NULL, 0, out);
     }
 
     const qtts_model_cfg_t* cfg = qtts_model_config(model);
@@ -346,10 +470,39 @@ qtts_status_t qtts_generate_clone(qtts_model_t* model, qtts_vocoder_t* voc,
 
     float xvec[4096];
     memset(xvec, 0, sizeof(float) * (size_t)dim);
-    qtts_status_t st = extract_speaker_embed(model, gpu, req->ref_audio_path, xvec, dim);
+    qtts_status_t     st = extract_speaker_embed(model, gpu, req->ref_audio_path, xvec, dim);
     if (st != QTTS_OK) return st;
 
-    return generate_base(model, voc, gpu, req, xvec, out);
+    /* ICL 模式：额外编码参考音频为 ref_code，并分词 ref_text。
+     * 上游 ICL 同时保留 x-vector，因此 xvec 仍作为 speaker_embed 传入。 */
+    int* ref_codes = NULL;
+    int n_ref_frames = 0;
+    int* ref_ids = NULL;
+    int n_ref_ids = 0;
+    if (req->icl_mode) {
+        if (!req->ref_text || !req->ref_text[0]) {
+            fprintf(stderr, "[qtts_pipeline] ICL 模式必须提供 ref_text\n");
+            return QTTS_E_INVALID_ARG;
+        }
+        st = encode_ref_codes(model, gpu, req->ref_audio_path,
+                              &ref_codes, &n_ref_frames);
+        if (st != QTTS_OK) return st;
+
+        ref_ids = (int*)malloc(768 * sizeof(int));
+        if (!ref_ids) { free(ref_codes); return QTTS_E_OOM; }
+        extern int qtts_bpe_encode(const char* utf8, int* out, int cap);
+        n_ref_ids = qtts_bpe_encode(req->ref_text, ref_ids, 768);
+        if (n_ref_ids <= 0) {
+            free(ref_ids); free(ref_codes);
+            return QTTS_E_INVALID_ARG;
+        }
+    }
+
+    qtts_status_t gs = generate_base(model, voc, gpu, req, xvec,
+                                     ref_codes, n_ref_frames, ref_ids, n_ref_ids, out);
+    free(ref_ids);
+    free(ref_codes);
+    return gs;
 }
 
 qtts_status_t qtts_generate_custom_voice(qtts_model_t* model, qtts_vocoder_t* voc,
@@ -360,7 +513,7 @@ qtts_status_t qtts_generate_custom_voice(qtts_model_t* model, qtts_vocoder_t* vo
     if (!model || !voc || !gpu || !req || !out) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
     if (!req->speaker || !*req->speaker) return QTTS_E_INVALID_ARG;
-    return generate_base(model, voc, gpu, req, NULL, out);
+    return generate_base(model, voc, gpu, req, NULL, NULL, 0, NULL, 0, out);
 }
 
 qtts_status_t qtts_generate_voice_design(qtts_model_t* model, qtts_vocoder_t* voc,
@@ -371,7 +524,7 @@ qtts_status_t qtts_generate_voice_design(qtts_model_t* model, qtts_vocoder_t* vo
     if (!model || !voc || !gpu || !req || !out) return QTTS_E_INVALID_ARG;
     memset(out, 0, sizeof(*out));
     if (!req->instruct || !*req->instruct) return QTTS_E_INVALID_ARG;
-    return generate_base(model, voc, gpu, req, NULL, out);
+    return generate_base(model, voc, gpu, req, NULL, NULL, 0, NULL, 0, out);
 }
 
 void qtts_audio_free(qtts_audio_t* audio)

@@ -53,12 +53,17 @@ void qtts_decode_set_penalty(qtts_decode_ctx_t* ctx, float repetition_penalty);
  * 二者同时给出时 speaker_embed 优先。
  * instruct_ids 非空时，整段作为「instruct 文本提示」放在最前面（无 codec 叠加）：
  *   token 序列为 <|im_start|>user\n{instruct}<|im_end|>\n，长度不定。
+ * ref_ids/ref_codes 非空时走 ICL（non_streaming）路径：正文后追加
+ *   [ref_text + text + eos] + [codec_bos + ref_code] 两组并行位置，
+ * 并且不再追加普通路径末尾的 codec_bos。
  * 成功时 *out_embeds 指向引擎内部缓冲区，生命周期到 ctx 销毁。 */
 qtts_status_t qtts_decode_build_prompt(qtts_decode_ctx_t* ctx,
                                        const int* ids, int n_ids,
                                        int language_id, int speaker_id,
                                        const float* speaker_embed,
                                        const int* instruct_ids, int n_instruct,
+                                       const int* ref_ids, int n_ref_ids,
+                                       const int* ref_codes, int n_ref_frames,
                                        const float** out_embeds,
                                        int* out_positions);
 

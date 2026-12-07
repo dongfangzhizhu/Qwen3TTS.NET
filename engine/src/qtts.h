@@ -190,7 +190,8 @@ typedef struct {
     const char* text;
     const char* language;
     const char* ref_audio_path;   /* NULL for CustomVoice / VoiceDesign */
-    const char* ref_text;
+    const char* ref_text;   /* ICL 模式下必填：参考音频的逐字稿 */
+    int icl_mode;           /* 1 = ICL ref_code 提示；0 = x-vector 克隆 */
     const char* instruct;
     const char* speaker;
     float temperature;
