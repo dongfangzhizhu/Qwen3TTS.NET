@@ -182,6 +182,7 @@ public sealed class AudioAndConfigTests
         Assert.That(Encoding.ASCII.GetString(header, 0, 4), Is.EqualTo("RIFF"));
         Assert.That(Encoding.ASCII.GetString(header, 8, 4), Is.EqualTo("WAVE"));
         Assert.That(Encoding.ASCII.GetString(header, 36, 4), Is.EqualTo("data"));
+        Assert.That(BitConverter.ToUInt32(header, 4), Is.EqualTo(uint.MaxValue));
         Assert.That(BitConverter.ToUInt32(header, 40), Is.EqualTo(uint.MaxValue));
         Assert.That(BitConverter.ToInt32(header, 24), Is.EqualTo(24000));
     }

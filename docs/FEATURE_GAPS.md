@@ -17,6 +17,7 @@
 | # | 能力 | 状态 | commit |
 |---|---|---|---|
 | 1 | ICL 音色复制（语义 token 提示） | ✅ 已实现：native Mimi encoder + ref_code prompt + 声码器拼接裁剪，逐层/逐元素对拍通过 | `61ac6a4` `993d80d` `9b34fba` |
+| 2 | 流式生成 | ✅ 已实现：分块声码器 + 增量 PCM 回调 + C ABI/.NET/Web/CLI 全链路，与 Python golden 逐元素对拍通过 | `001ebf1` `a2e0ca3` `0770979` `d9363f3` |
 | 4 | dtype 选择 | ✅ 已实现 | `9ecac62` |
 | 5 | subtalker 独立采样参数 | ✅ 已实现 | `14abda5` |
 | 6 | `min_new_tokens` | ✅ 已实现 | `4a87c60` |
@@ -27,14 +28,14 @@
 | 17 | `max_new_tokens` 默认值 | ✅ 已实现 | `1072e35` |
 | 10 | 角色 prompt 固化 | 🔶 候选试听与角色选用已通；ICL 引擎能力已就绪，prompt 的二进制持久化仍未做 | `e54e244` |
 
-剩余优先项：#2 streaming（分块声码器 + C ABI/.NET/Web 流式接口）；#3 CPU 后端仍不建议投入。ICL 已全部完成，#10 只剩 prompt 持久化这一应用层工作。
+剩余优先项：#10 角色 prompt 持久化；#3 CPU 后端仍不建议投入。ICL 与 #2 streaming（分块声码器 + C ABI/.NET/Web 流式接口）均已全部完成。
 
 ## 清单
 
 | # | 缺失能力 | 上游依据 | 当前状态 | 难度 | 关键工作与风险 |
 |---|---|---|---|---|---|
 | 1 | ICL 音色复制（语义 token 提示） | `clone` 默认模式；`create_voice_clone_prompt(x_vector_only_mode=False)` | ✅ 已实现（见实现状态表） | **高** | 已实现：native Mimi encoder（conv + ResNet + transformer + split-RVQ）逐层对拍 maxdiff < 1e-3、codes 完全一致；ICL prompt 逐元素对拍 maxdiff 5.96e-08；声码器 ref_code 前置解码并按 `ref_len/total_len` 裁剪；C ABI/Core/Web/CLI 全链路暴露 `icl_mode`。 |
-| 2 | 流式生成（`--streaming --chunk-size`） | `faster_qwen3_tts/streaming.py`，按 chunk yield codec | 仅整段生成后一次性写 WAV | **高** | 解码循环本身是逐帧的，可直接改为逐块回调；难点在声码器的分段解码（卷积/transformer 感受野重叠与边界拼接）以及 C ABI 回调、.NET 异步流、WebUI 音频流播放。需验证分块输出与整段输出的一致性。 |
+| 2 | 流式生成（`--streaming --chunk-size`） | `faster_qwen3_tts/streaming.py`，按 chunk yield codec | ✅ 已实现（见实现状态表） | **高** | 已实现：host 编排滑动窗口分块声码器（对齐上游混合策略，无需新 CUDA 算子），生成循环逐块回调 PCM；C ABI `qtts_synthesize_stream` + .NET `IAsyncEnumerable<AudioChunk>` + CLI `--streaming` + HTTP `POST /api/tts/stream` 全链路贯通。分块输出与 Python golden 逐元素对拍 maxdiff 4.2e-4（tol 2e-3），native 增量路径与分块解码器逐样本完全一致。 |
 | 3 | CPU 后端（`--device cpu`） | CLI `--device cuda/cpu` | 仅 CUDA；`qtts_gpu_stub.c` 不产音频 | **很高** | 全部算子为手写 CUDA + cuBLAS + CUDA graph，CPU 路径需重写 talker / predictor / vocoder / speaker encoder，且 1.7B 模型 CPU 推理性能不可接受。建议不做。 |
 | 4 | dtype 选择（bf16 / fp16 / fp32） | CLI `--dtype` | BF16 驻留 + FP32 计算；`QTTS_WEIGHT_F32=1` 可退回 FP32 | **低** | 在 `qtts_gpu_upload` 增加 fp16 转换分支并透传配置项即可；上游对拍仍以 bf16/fp32 为主。 |
 | 5 | subtalker 独立采样参数 | `subtalker_dosample/top_k/top_p/temperature` | talker 与 predictor 共用同一组采样参数 | **低** | 请求结构体 + `qtts_decode_set_sampling` + `qtts_gpu_sample_dev` 调用点（predictor 段）各加 4 个字段；.NET DTO / WebUI 同步暴露。 |
@@ -56,7 +57,7 @@
 
 1. **第一批（低风险、立即可做）**：#17、#5、#6、#4、#9、#12、#11 —— 全部不触碰推理内核，改动集中且可快速验证。
 2. **第二批（产品体验）**：#14、#10（x-vector 版）、#13 —— 需要 WebUI / API / 分发层面的设计。
-3. **第三批（核心能力，投入大）**：#1 ICL 已完成（逐层对拍后分三次提交）；下一项为 #2 streaming，涉及分块声码器，建议独立提交并与整段输出做一致性对拍。
+3. **第三批（核心能力，投入大）**：#1 ICL 与 #2 streaming 均已完成；streaming 按 golden 导出 → 分块声码器 → C ABI 回调 → .NET/Web/CLI 四步提交，每步均有对拍或测试。
 4. **不建议投入**：#3 CPU 后端；#15 多模型常驻在当前冷启动已可接受的情况下收益有限。
 5. **工程补强**：#16 可与第一批并行，先把已有 golden 数据固化为回归测试。
 

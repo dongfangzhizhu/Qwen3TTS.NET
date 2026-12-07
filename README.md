@@ -110,7 +110,7 @@ Judged against the reference CLI (`build_parser()` in `faster_qwen3_tts/cli.py`)
 | Reference-audio cloning | `clone --ref-audio` | Yes | ECAPA-TDNN -> 2048-dim x-vector (default) or ICL ref_code |
 | Reference transcript | `clone --ref-text` | Yes | required by `icl_mode=true`; ignored in x-vector mode |
 | ICL mode (semantic tokens) | `clone` default | Yes | `icl_mode=true`: native Mimi encoder -> ref_code prompt + vocoder ref-segment trim |
-| Streaming | `--streaming --chunk-size` | **No** | requires a segmented vocoder |
+| Streaming | `--streaming --chunk-size` | Yes | incremental PCM callback; CLI `--streaming`, HTTP `POST /api/tts/stream`; golden parity maxdiff 4.2e-4 |
 | Incremental text input | `--no-non-streaming-mode` | **No** | full prefill only |
 | Resident server | `serve` (stdin protocol) | Yes | CLI `serve` (JSON lines) plus the HTTP WebUI |
 | Speaker list | `--list-speakers` | Yes | `/api/catalog` -> `speakers`, CLI `list` |
@@ -124,7 +124,15 @@ Judged against the reference CLI (`build_parser()` in `faster_qwen3_tts/cli.py`)
 | Multiple voice-design candidates | Studio WebUI (1-5) | Yes | `/api/design/candidates`, audition before saving |
 | Per-line batch synthesis | Studio WebUI | Yes | `/api/tts/batch`, `/api/reuse/speak/batch`, CLI |
 
-In short: **custom, design and clone (both x-vector and ICL) are complete; streaming is not.**
+In short: **custom, design, clone (both x-vector and ICL) and streaming are complete.**
+
+Streaming emits PCM chunks while codec frames are still being generated:
+`--streaming [--chunk-size 8] [--context 25]` in the CLI, or `POST /api/tts/stream`
+(chunked `audio/wav`, RIFF length `0xFFFFFFFF` for progressive playback). The
+.NET facade exposes `SynthesizeStreamAsync` as an `IAsyncEnumerable<AudioChunk>`.
+Chunked vocoder output was verified element-wise against the Python reference
+(7 chunks / 94,080 samples, maxdiff 4.2e-4); native incremental emission is
+bit-exact against the verified chunk decoder.
 
 ---
 

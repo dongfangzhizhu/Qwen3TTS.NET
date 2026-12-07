@@ -263,9 +263,28 @@ public sealed class Qwen3TtsClient : IDisposable
         return DescribeWav(path); // 必须先关闭写入流再读取
     }
 
-    /// <summary>流式 WAV 头：data 长度填 0xFFFFFFFF（RIFF 的「未知长度」约定），
+    /// <summary>流式 WAV 头：RIFF / data 长度均填 0xFFFFFFFF（未知长度约定），
     /// 便于浏览器边下载边播放，无需预知总时长。</summary>
-    public static byte[] StreamingWavHeader(int sampleRate) => BuildWavHeader(uint.MaxValue, sampleRate);
+    public static byte[] StreamingWavHeader(int sampleRate)
+    {
+        using var ms = new MemoryStream();
+        using var w = new BinaryWriter(ms);
+        w.Write(new[] { 'R', 'I', 'F', 'F' });
+        w.Write(uint.MaxValue);
+        w.Write(new[] { 'W', 'A', 'V', 'E' });
+        w.Write(new[] { 'f', 'm', 't', ' ' });
+        w.Write(16);
+        w.Write((ushort)1);     // PCM
+        w.Write((ushort)1);     // mono
+        w.Write(sampleRate);
+        w.Write(sampleRate * 2);
+        w.Write((ushort)2);     // block align
+        w.Write((ushort)16);    // bits per sample
+        w.Write(new[] { 'd', 'a', 't', 'a' });
+        w.Write(uint.MaxValue);
+        w.Flush();
+        return ms.ToArray();
+    }
 
     private static byte[] BuildWavHeader(long dataBytes, int sampleRate)
     {
