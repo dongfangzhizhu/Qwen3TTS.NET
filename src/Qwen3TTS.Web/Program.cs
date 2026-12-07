@@ -207,6 +207,7 @@ public record SynthesisArgs
     public float TopP { get; init; } = 1.0f;
     public float RepetitionPenalty { get; init; } = 1.05f;
     public int MaxNewTokens { get; init; } = SynthesisRequest.DefaultMaxNewTokens;
+    public int MinNewTokens { get; init; } = 2;
     public long Seed { get; init; } = 2026;
     public bool? SubtalkerDoSample { get; init; }
     public int? SubtalkerTopK { get; init; }
@@ -222,6 +223,7 @@ public record SynthesisArgs
         TopP = TopP,
         RepetitionPenalty = RepetitionPenalty,
         MaxNewTokens = MaxNewTokens <= 0 ? SynthesisRequest.DefaultMaxNewTokens : MaxNewTokens,
+        MinNewTokens = MinNewTokens,
         Seed = Seed,
         SubtalkerDoSample = SubtalkerDoSample,
         SubtalkerTopK = SubtalkerTopK,

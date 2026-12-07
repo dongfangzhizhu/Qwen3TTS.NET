@@ -50,6 +50,8 @@ extern void qtts_gpu_add_bias(float* x, const float* bias, int rows, int hidden,
 extern void qtts_gpu_silu_inplace(float* x, int n, cudaStream_t stream);
 extern void qtts_gpu_suppress(float* logits, int vocab, int from, int eos,
                               cudaStream_t stream);
+extern void qtts_gpu_mask_token(float* logits, int vocab, int token,
+                                cudaStream_t stream);
 extern qtts_status_t qtts_gpu_sample(const float* logits, int vocab, float temperature,
                                      int top_k, float top_p, uint64_t seed, int* out,
                                      cudaStream_t stream);
@@ -253,6 +255,7 @@ struct qtts_decode_ctx_s {
     float top_p;
     uint64_t seed;
     uint64_t sample_step; /* 每次采样递增，用于派生确定性随机数 */
+    int min_new_tokens;   /* 前 N 帧屏蔽 EOS，对齐上游 generate() */
 
     /* 重复惩罚：seen 为已生成的 token0 掩码（[max_vocab] 字节） */
     /* predictor 独立采样参数；< 0 表示继承 talker 对应值 */
@@ -300,6 +303,7 @@ qtts_status_t qtts_decode_ctx_create(qtts_decode_ctx_t** out,
     ctx->top_k = 50;
     ctx->top_p = 1.0f;
     ctx->seed = 2026u;
+    ctx->min_new_tokens = 2;
     ctx->sub_dosample = -1;
     ctx->sub_top_k = -1;
     ctx->sub_top_p = -1.0f;
@@ -387,6 +391,12 @@ void qtts_decode_set_subtalker_sampling(qtts_decode_ctx_t* ctx,
     /* 图内采样内核的参数是捕获时按值写入的，参数变了必须重建。 */
     if (ctx->graph_exec) { cudaGraphExecDestroy(ctx->graph_exec); ctx->graph_exec = nullptr; }
     ctx->graph_groups = 0;
+}
+
+void qtts_decode_set_min_new_tokens(qtts_decode_ctx_t* ctx, int min_new_tokens)
+{
+    if (!ctx) return;
+    ctx->min_new_tokens = min_new_tokens < 0 ? 0 : min_new_tokens;
 }
 
 void qtts_decode_set_penalty(qtts_decode_ctx_t* ctx, float repetition_penalty)
@@ -732,6 +742,10 @@ qtts_status_t qtts_decode_prefill(qtts_decode_ctx_t* ctx, const float* device_em
                          ctx->repetition_penalty, ctx->stream);
     qtts_gpu_suppress(ctx->logits, tc->vocab_size, tc->vocab_size - 1024,
                       mcfg->codec_eos_token_id, ctx->stream);
+    if (ctx->frame_index < ctx->min_new_tokens) {
+        qtts_gpu_mask_token(ctx->logits, tc->vocab_size,
+                            mcfg->codec_eos_token_id, ctx->stream);
+    }
     st = qtts_gpu_sample(ctx->logits, tc->vocab_size, ctx->temperature, ctx->top_k,
                          ctx->top_p, next_seed(ctx), ctx->token, ctx->stream);
     if (st != QTTS_OK) return st;
@@ -917,6 +931,10 @@ qtts_status_t qtts_decode_frame(qtts_decode_ctx_t* ctx, int* out_codes, int n_gr
                          ctx->repetition_penalty, ctx->stream);
     qtts_gpu_suppress(ctx->logits, tc->vocab_size, tc->vocab_size - 1024,
                       mcfg->codec_eos_token_id, ctx->stream);
+    if (ctx->frame_index < ctx->min_new_tokens) {
+        qtts_gpu_mask_token(ctx->logits, tc->vocab_size,
+                            mcfg->codec_eos_token_id, ctx->stream);
+    }
     st = qtts_gpu_sample(ctx->logits, tc->vocab_size, ctx->temperature, ctx->top_k,
                          ctx->top_p, next_seed(ctx), ctx->token, ctx->stream);
     if (st != QTTS_OK) return st;

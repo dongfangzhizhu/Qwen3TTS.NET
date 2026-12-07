@@ -427,6 +427,18 @@ qtts_status_t qtts_gpu_argmax(const float* logits, int vocab, int* out, cudaStre
     return QTTS_OK;
 }
 
+/* min_new_tokens：只屏蔽 EOS 这一个 token（suppress 区间版做不到）。 */
+__global__ void qtts_kernel_mask_token(float* __restrict__ logits, int token)
+{
+    logits[token] = -INFINITY;
+}
+
+void qtts_gpu_mask_token(float* logits, int vocab, int token, cudaStream_t stream)
+{
+    if (!logits || token < 0 || token >= vocab) return;
+    qtts_kernel_mask_token<<<1, 1, 0, stream>>>(logits, token);
+}
+
 void qtts_gpu_suppress(float* logits, int vocab, int from, int eos, cudaStream_t stream){
     if (from <= 0 || from >= vocab) return;
     int threads = 256;

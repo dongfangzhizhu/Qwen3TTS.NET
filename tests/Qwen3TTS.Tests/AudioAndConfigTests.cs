@@ -83,6 +83,8 @@ public sealed class AudioAndConfigTests
 
         Assert.That(SynthesisRequest.DefaultMaxNewTokens, Is.EqualTo(2048));
         Assert.That(request.MaxNewTokens, Is.EqualTo(2048));
+        Assert.That(request.MinNewTokens, Is.EqualTo(2));
+        Assert.That(Qwen3TtsClient.BuildRequestJson(request), Does.Contain("\"min_new_tokens\":2"));
     }
 
     [Test]

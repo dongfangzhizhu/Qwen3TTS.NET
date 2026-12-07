@@ -89,6 +89,8 @@ public sealed class SynthesisRequest
     public float RepetitionPenalty { get; set; } = 1.05f;
     public int MaxNewTokens { get; set; } = DefaultMaxNewTokens;
     public long Seed { get; set; } = 2026;
+    /// <summary>前 N 帧禁止输出 EOS，缺省 2 与上游一致。</summary>
+    public int MinNewTokens { get; set; } = 2;
     /// <summary>code predictor 独立采样参数；null 表示继承 talker 的同名参数。</summary>
     public bool? SubtalkerDoSample { get; set; }
     public int? SubtalkerTopK { get; set; }

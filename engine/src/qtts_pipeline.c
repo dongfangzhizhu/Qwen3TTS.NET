@@ -184,6 +184,7 @@ static qtts_status_t generate_base(qtts_model_t* model, qtts_vocoder_t* voc,
 
     /* 采样参数：请求里 temperature<=0 表示 greedy（逐 token 对齐测试用） */
     qtts_decode_set_sampling(ctx, req->temperature, req->top_k, req->top_p, req->seed);
+    qtts_decode_set_min_new_tokens(ctx, req->min_new_tokens);
     qtts_decode_set_subtalker_sampling(ctx, req->subtalker_dosample,
                                        req->subtalker_top_k,
                                        req->subtalker_top_p,

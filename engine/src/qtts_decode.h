@@ -38,6 +38,9 @@ void qtts_decode_set_subtalker_sampling(qtts_decode_ctx_t* ctx,
                                         int dosample, int top_k,
                                         float top_p, float temperature);
 
+/* 前 min_new_tokens 帧屏蔽 EOS；0 表示不限制。 */
+void qtts_decode_set_min_new_tokens(qtts_decode_ctx_t* ctx, int min_new_tokens);
+
 void qtts_decode_set_penalty(qtts_decode_ctx_t* ctx, float repetition_penalty);
 
 /* 构造 talker 的 prompt embedding 矩阵（设备端 [n_pos, hidden] 行主序）。

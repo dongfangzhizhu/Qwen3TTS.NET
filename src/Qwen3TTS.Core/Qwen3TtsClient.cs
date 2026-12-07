@@ -158,6 +158,7 @@ public sealed class Qwen3TtsClient : IDisposable
             ["top_p"] = request.TopP,
             ["repetition_penalty"] = request.RepetitionPenalty,
             ["max_new_tokens"] = request.MaxNewTokens,
+            ["min_new_tokens"] = request.MinNewTokens,
             ["seed"] = request.Seed,
         };
         if (!string.IsNullOrWhiteSpace(request.Speaker))

@@ -193,6 +193,7 @@ typedef struct {
     float top_p;
     float repetition_penalty;
     int max_new_tokens;
+    int min_new_tokens;   /* 前 N 帧禁止 EOS；缺省 2 与上游一致 */
     uint64_t seed;
     /* code predictor 的独立采样参数；负值表示继承 talker 的同名参数，
      * subtalker_dosample = 0 表示 predictor 走 greedy。 */

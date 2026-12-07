@@ -192,6 +192,7 @@ int qtts_synthesize(QttsHandle* handle, const char* request_json, const char* ou
     req.subtalker_top_k = -1;
     req.subtalker_top_p = -1.0f;
     req.subtalker_temperature = -1.0f;
+    req.min_new_tokens = 2;
     const cJSON* n;
 
 #define GET_STR(field, key)                                                    \
@@ -221,6 +222,8 @@ int qtts_synthesize(QttsHandle* handle, const char* request_json, const char* ou
     req.max_new_tokens = (n && cJSON_IsNumber(n)) ? (int)n->valuedouble : 2048;
     n = cJSON_GetObjectItemCaseSensitive(root, "seed");
     req.seed = (n && cJSON_IsNumber(n)) ? (uint64_t)n->valuedouble : 2026u;
+    n = cJSON_GetObjectItemCaseSensitive(root, "min_new_tokens");
+    if (n && cJSON_IsNumber(n)) req.min_new_tokens = (int)n->valuedouble;
     n = cJSON_GetObjectItemCaseSensitive(root, "subtalker_dosample");
     if (n && cJSON_IsBool(n)) req.subtalker_dosample = cJSON_IsTrue(n) ? 1 : 0;
     n = cJSON_GetObjectItemCaseSensitive(root, "subtalker_top_k");
