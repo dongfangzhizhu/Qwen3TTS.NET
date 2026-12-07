@@ -136,10 +136,12 @@
     <div class="row">
       <div><label>采样温度（0 = greedy）</label><input id="r_temp" type="number" step="0.05" min="0" max="2" value="0.9" /></div>
       <div><label>&nbsp;</label><button id="r_gen">用该角色朗读</button></div>
+      <div><label>&nbsp;</label><button class="ghost" id="r_batch">逐句批量合成</button></div>
     </div>
     <div class="status" id="r_status">等待操作</div>
     <audio id="r_audio" controls hidden></audio>
     <div class="cards" id="r_cards"></div>
+    <div class="cards" id="r_batch_cards"></div>
     <div class="hint">角色档案保存的是 instruct 描述 + 语言 + 模型，复用时按同样条件重建请求。</div>
   </section>
 
@@ -174,6 +176,7 @@
     <div class="row">
       <div><label>采样温度（0 = greedy 确定性）</label><input id="t_temp" type="number" step="0.05" min="0" max="2" value="0.9" /></div>
       <div><label>&nbsp;</label><button id="t_gen">合成语音</button></div>
+      <div><label>&nbsp;</label><button class="ghost" id="t_batch">逐句批量合成</button></div>
     </div>
     <details class="advanced">
       <summary>高级参数</summary>
@@ -186,6 +189,7 @@
     </details>
     <div class="status" id="t_status">等待操作</div>
     <audio id="t_audio" controls hidden></audio>
+    <div class="cards" id="t_cards"></div>
   </section>
 
   <!-- 诊断 -->
@@ -417,6 +421,22 @@ function renderCandidates(items) {
   });
 }
 
+function renderBatch(boxId, items) {
+  const box = $(boxId);
+  box.innerHTML = '';
+  items.forEach((audio, i) => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = '<h4>第 ' + (i + 1) + ' 句</h4><p>' +
+      audio.duration_s.toFixed(2) + 's · 峰值 ' + audio.peak + '</p>';
+    const a = document.createElement('audio');
+    a.controls = true;
+    a.src = audio.url + '?t=' + Date.now();
+    card.appendChild(a);
+    box.appendChild(card);
+  });
+}
+
 $('d_gen').onclick = async () => {
   const btn = $('d_gen');
   busy(btn, $('d_status'), '音色设计中…');
@@ -492,6 +512,31 @@ $('r_gen').onclick = async () => {
   }
 };
 
+$('r_batch').onclick = async () => {
+  const btn = $('r_batch');
+  const name = $('r_pick').value;
+  if (!name) { setStatus($('r_status'), '角色库为空，请先保存一个角色', 'err'); return; }
+  busy(btn, $('r_status'), '逐句合成中…');
+  const t0 = performance.now();
+  try {
+    const body = Object.assign({
+      name,
+      text: $('r_text').value,
+      language: $('r_lang').value
+    }, params('r'));
+    const data = await api('/api/reuse/speak/batch', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    renderBatch('r_batch_cards', data.audios || []);
+    setStatus($('r_status'), '完成：' + data.count + ' 句，耗时 ' +
+      (performance.now() - t0).toFixed(0) + 'ms', 'ok');
+  } catch (e) {
+    setStatus($('r_status'), '失败：' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+};
+
 // ------------------------------------------------------------ ③ 复制音色
 $('c_gen').onclick = async () => {
   const file = $('c_file').files[0];
@@ -542,6 +587,31 @@ $('t_gen').onclick = async () => {
     playInto($('t_audio'), audio.url);
     setStatus($('t_status'), '完成：' + audio.duration_s.toFixed(2) + 's，耗时 ' +
       (performance.now() - t0).toFixed(0) + 'ms，峰值 ' + audio.peak, 'ok');
+  } catch (e) {
+    setStatus($('t_status'), '失败：' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+$('t_batch').onclick = async () => {
+  const btn = $('t_batch');
+  busy(btn, $('t_status'), '逐句合成中…');
+  const t0 = performance.now();
+  try {
+    const body = Object.assign({
+      speaker: $('t_spk').value,
+      text: $('t_text').value,
+      language: $('t_lang').value,
+      instruct: $('t_instruct').value.trim() || null,
+      modelKey: 'custom_voice'
+    }, params('t'));
+    const data = await api('/api/tts/batch', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    renderBatch('t_cards', data.audios || []);
+    setStatus($('t_status'), '完成：' + data.count + ' 句，耗时 ' +
+      (performance.now() - t0).toFixed(0) + 'ms', 'ok');
   } catch (e) {
     setStatus($('t_status'), '失败：' + e.message, 'err');
   } finally {

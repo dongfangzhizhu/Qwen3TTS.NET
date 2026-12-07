@@ -86,6 +86,39 @@ app.MapPost("/api/tts", (TtsRequest req) =>
         return audio;
     }));
 
+// 逐句批量：每行一句，一行一个 WAV（与 Studio WebUI 语义一致）。
+app.MapPost("/api/tts/batch", (TtsRequest req) =>
+    Run(async () =>
+    {
+        SynthesisRequest template = req.ToSynthesisRequest();
+        string modelKey = req.ModelKey ?? "custom_voice";
+        IReadOnlyList<AudioInfo> audios = await BatchText.GenerateAsync(
+            template.Text,
+            line =>
+            {
+                var one = new SynthesisRequest
+                {
+                    Text = line,
+                    Language = template.Language,
+                    Speaker = template.Speaker,
+                    Instruct = template.Instruct,
+                    Temperature = template.Temperature,
+                    TopK = template.TopK,
+                    TopP = template.TopP,
+                    RepetitionPenalty = template.RepetitionPenalty,
+                    MaxNewTokens = template.MaxNewTokens,
+                    MinNewTokens = template.MinNewTokens,
+                    Seed = template.Seed,
+                    SubtalkerDoSample = template.SubtalkerDoSample,
+                    SubtalkerTopK = template.SubtalkerTopK,
+                    SubtalkerTopP = template.SubtalkerTopP,
+                    SubtalkerTemperature = template.SubtalkerTemperature,
+                };
+                return client.SynthesizeAsync(one, modelKey);
+            });
+        return (object)new { audios, count = audios.Count };
+    }));
+
 // 音色设计：VoiceDesign 模型 + instruct，无预置音色。
 app.MapPost("/api/design", (DesignRequest req) =>
     Run(async () =>
@@ -136,6 +169,31 @@ app.MapPost("/api/reuse/speak", (ReuseSpeakRequest req) =>
             Seed = req.Seed,
         };
         return await client.SynthesizeAsync(request, profile.ModelKey);
+    }));
+
+// 角色复用同样支持「每行一句」批量合成，逐句一个 WAV。
+app.MapPost("/api/reuse/speak/batch", (ReuseSpeakRequest req) =>
+    Run(async () =>
+    {
+        CharacterProfile profile = client.ListCharacters()
+            .FirstOrDefault(c => string.Equals(c.Name, req.Name, StringComparison.OrdinalIgnoreCase))
+            ?? throw new ArgumentException($"角色不存在: {req.Name}");
+        IReadOnlyList<AudioInfo> audios = await BatchText.GenerateAsync(
+            req.Text,
+            line => client.SynthesizeAsync(new SynthesisRequest
+            {
+                Text = line,
+                Language = string.IsNullOrWhiteSpace(req.Language) ? profile.Language : req.Language,
+                Instruct = profile.Instruct,
+                Temperature = req.Temperature,
+                TopK = req.TopK,
+                TopP = req.TopP,
+                RepetitionPenalty = req.RepetitionPenalty,
+                MaxNewTokens = req.MaxNewTokens,
+                MinNewTokens = req.MinNewTokens,
+                Seed = req.Seed,
+            }, profile.ModelKey));
+        return (object)new { audios, count = audios.Count };
     }));
 
 app.MapGet("/api/characters", () => Run(() => Task.FromResult<object?>(new
