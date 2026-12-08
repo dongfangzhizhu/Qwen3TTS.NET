@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -77,118 +77,119 @@
 <header>
   <h1>Qwen3TTS Studio <span class="pill" id="engineTag">native</span></h1>
   <div class="spacer"></div>
+  <button class="ghost small" id="btnLang" type="button" title="Switch Language / 切换语言">EN</button>
   <div class="engine">
-    <span id="meta">正在检测引擎…</span>
-    <select id="modelSelect" title="切换模型会重新加载权重"></select>
+    <span id="meta" data-i18n="正在检测引擎…">正在检测引擎…</span>
+    <select id="modelSelect" title="切换模型会重新加载权重" data-i18n-title="切换模型会重新加载权重"></select>
   </div>
 </header>
 
 <div class="wrap">
   <div class="tabs">
-    <div class="tab active" data-tab="design">① 音色设计</div>
-    <div class="tab" data-tab="reuse">② 复用音色</div>
-    <div class="tab" data-tab="clone">③ 复制音色</div>
-    <div class="tab" data-tab="tts">④ 文本转语音</div>
-    <div class="tab" data-tab="diag">环境诊断</div>
+    <div class="tab active" data-tab="design" data-i18n="① 音色设计">① 音色设计</div>
+    <div class="tab" data-tab="reuse" data-i18n="② 复用音色">② 复用音色</div>
+    <div class="tab" data-tab="clone" data-i18n="③ 复制音色">③ 复制音色</div>
+    <div class="tab" data-tab="tts" data-i18n="④ 文本转语音">④ 文本转语音</div>
+    <div class="tab" data-tab="diag" data-i18n="环境诊断">环境诊断</div>
   </div>
 
   <!-- ① 音色设计 -->
   <section class="panel active" id="design">
-    <label>音色描述（instruct）</label>
-    <textarea id="d_instruct">二十五岁左右的女性，声音清亮温润，语速适中偏慢，尾音略带笑意，整体给人安静可靠的感觉。</textarea>
-    <label>试听文本</label>
-    <textarea id="d_text">你好，今天想和你分享一个小小的发现。</textarea>
+    <label data-i18n="音色描述（instruct）">音色描述（instruct）</label>
+    <textarea id="d_instruct" data-i18n="二十五岁左右的女性，声音清亮温润，语速适中偏慢，尾音略带笑意，整体给人安静可靠的感觉。">二十五岁左右的女性，声音清亮温润，语速适中偏慢，尾音略带笑意，整体给人安静可靠的感觉。</textarea>
+    <label data-i18n="试听文本">试听文本</label>
+    <textarea id="d_text" data-i18n="你好，今天想和你分享一个小小的发现。">你好，今天想和你分享一个小小的发现。</textarea>
     <div class="row">
-      <div><label>语言</label><select id="d_lang"></select></div>
-      <div><label>采样温度（0 = greedy 确定性）</label><input id="d_temp" type="number" step="0.05" min="0" max="2" value="0.9" /></div>
+      <div><label data-i18n="语言">语言</label><select id="d_lang"></select></div>
+      <div><label data-i18n="采样温度（0 = greedy 确定性）">采样温度（0 = greedy 确定性）</label><input id="d_temp" type="number" step="0.05" min="0" max="2" value="0.9" /></div>
     </div>
     <details class="advanced">
-      <summary>高级参数</summary>
+      <summary data-i18n="高级参数">高级参数</summary>
       <div class="grid-mini">
         <div><label>top_k</label><input id="d_topk" type="number" value="50" min="0" /></div>
         <div><label>top_p</label><input id="d_topp" type="number" step="0.05" value="1" min="0" max="1" /></div>
-        <div><label>重复惩罚</label><input id="d_rep" type="number" step="0.01" value="1.05" /></div>
-        <div><label>最大帧数</label><input id="d_max" type="number" value="1024" /></div>
+        <div><label data-i18n="重复惩罚">重复惩罚</label><input id="d_rep" type="number" step="0.01" value="1.05" /></div>
+        <div><label data-i18n="最大帧数">最大帧数</label><input id="d_max" type="number" value="1024" /></div>
       </div>
     </details>
     <div class="row">
-      <div><label>候选数量（1–5，生成后可试听挑选）</label><input id="d_count" type="number" min="1" max="5" step="1" value="1" /></div>
+      <div><label data-i18n="候选数量（1–5，生成后可试听挑选）">候选数量（1–5，生成后可试听挑选）</label><input id="d_count" type="number" min="1" max="5" step="1" value="1" /></div>
     </div>
-    <button id="d_gen">生成音色样音</button>
-    <div class="status" id="d_status">等待操作</div>
+    <button id="d_gen" data-i18n="生成音色样音">生成音色样音</button>
+    <div class="status" id="d_status" data-i18n="等待操作">等待操作</div>
     <audio id="d_audio" controls hidden></audio>
     <div class="cards" id="d_candidates"></div>
     <div class="row">
-      <div><label>保存为角色（名称）</label><input id="d_name" placeholder="例如：温润女声" /></div>
-      <div><label>&nbsp;</label><button class="ghost" id="d_save">保存到角色库</button></div>
-      <div><label>&nbsp;</label><button class="ghost" id="d_del">删除同名角色</button></div>
+      <div><label data-i18n="保存为角色（名称）">保存为角色（名称）</label><input id="d_name" placeholder="例如：温润女声" data-i18n-placeholder="例如：温润女声" /></div>
+      <div><label>&nbsp;</label><button class="ghost" id="d_save" data-i18n="保存到角色库">保存到角色库</button></div>
+      <div><label>&nbsp;</label><button class="ghost" id="d_del" data-i18n="删除同名角色">删除同名角色</button></div>
     </div>
-    <div class="hint">音色设计使用 VoiceDesign 模型，仅靠自然语言描述生成音色，不需要参考音频。</div>
+    <div class="hint" data-i18n="音色设计使用 VoiceDesign 模型，仅靠自然语言描述生成音色，不需要参考音频。">音色设计使用 VoiceDesign 模型，仅靠自然语言描述生成音色，不需要参考音频。</div>
   </section>
 
   <!-- ② 复用音色 -->
   <section class="panel" id="reuse">
     <div class="row">
-      <div><label>选择角色</label><select id="r_pick"></select></div>
-      <div><label>语言</label><select id="r_lang"></select></div>
+      <div><label data-i18n="选择角色">选择角色</label><select id="r_pick"></select></div>
+      <div><label data-i18n="语言">语言</label><select id="r_lang"></select></div>
     </div>
-    <label>合成文本</label>
-    <textarea id="r_text">这道菜的关键在于火候，早了不入味，晚了就老了。</textarea>
+    <label data-i18n="合成文本">合成文本</label>
+    <textarea id="r_text" data-i18n="这道菜的关键在于火候，早了不入味，晚了就老了。">这道菜的关键在于火候，早了不入味，晚了就老了。</textarea>
     <div class="row">
-      <div><label>采样温度（0 = greedy）</label><input id="r_temp" type="number" step="0.05" min="0" max="2" value="0.9" /></div>
-      <div><label>&nbsp;</label><button id="r_gen">用该角色朗读</button></div>
-      <div><label>&nbsp;</label><button class="ghost" id="r_batch">逐句批量合成</button></div>
+      <div><label data-i18n="采样温度（0 = greedy）">采样温度（0 = greedy）</label><input id="r_temp" type="number" step="0.05" min="0" max="2" value="0.9" /></div>
+      <div><label>&nbsp;</label><button id="r_gen" data-i18n="用该角色朗读">用该角色朗读</button></div>
+      <div><label>&nbsp;</label><button class="ghost" id="r_batch" data-i18n="逐句批量合成">逐句批量合成</button></div>
     </div>
-    <div class="status" id="r_status">等待操作</div>
+    <div class="status" id="r_status" data-i18n="等待操作">等待操作</div>
     <audio id="r_audio" controls hidden></audio>
     <div class="cards" id="r_cards"></div>
     <div class="cards" id="r_batch_cards"></div>
-    <div class="hint">角色档案保存的是 instruct 描述 + 语言 + 模型，复用时按同样条件重建请求。</div>
+    <div class="hint" data-i18n="角色档案保存的是 instruct 描述 + 语言 + 模型，复用时按同样条件重建请求。">角色档案保存的是 instruct 描述 + 语言 + 模型，复用时按同样条件重建请求。</div>
   </section>
 
   <!-- ③ 复制音色 -->
   <section class="panel" id="clone">
-    <div class="banner" id="c_banner">参考音频只接受 <b>WAV</b>（PCM 8/16/24/32 或 IEEE float32），引擎内部会自动重采样到 24 kHz 并下混为单声道，建议 3–10 秒、单人、少噪声。填写参考音频文本即走 <b>ICL 复刻</b>（音色更稳、更接近原声）；留空则退回 x-vector 路线。</div>
-    <label>参考音频</label>
+    <div class="banner" id="c_banner">参考音频只接受 <b>WAV</b>（PCM 8/16/24/32 或 IEEE float32），引擎内部会自动重采样到 24 kHz 并下混为单声道，建议 3–10 秒、单人、少噪声。填写参考音频文本即走 <b data-i18n="ICL 复刻">ICL 复刻</b>（音色更稳、更接近原声）；留空则退回 x-vector 路线。</div>
+    <label data-i18n="参考音频">参考音频</label>
     <input id="c_file" type="file" accept=".wav,audio/wav" />
-    <label>参考音频文本（强烈建议填写：填了才启用 ICL 复刻）</label>
-    <input id="c_reftext" placeholder="参考音频里说的那句话" />
-    <label>合成文本</label>
-    <textarea id="c_text">你好，我正在用一段参考音频复刻出来的音色说话。</textarea>
+    <label data-i18n="参考音频文本（强烈建议填写：填了才启用 ICL 复刻）">参考音频文本（强烈建议填写：填了才启用 ICL 复刻）</label>
+    <input id="c_reftext" placeholder="参考音频里说的那句话" data-i18n-placeholder="参考音频里说的那句话" />
+    <label data-i18n="合成文本">合成文本</label>
+    <textarea id="c_text" data-i18n="你好，我正在用一段参考音频复刻出来的音色说话。">你好，我正在用一段参考音频复刻出来的音色说话。</textarea>
     <div class="row">
-      <div><label>语言</label><select id="c_lang"></select></div>
-      <div><label>采样温度（0 = greedy）</label><input id="c_temp" type="number" step="0.05" min="0" max="2" value="0.9" /></div>
-      <div><label>&nbsp;</label><button id="c_gen">上传并复刻</button></div>
+      <div><label data-i18n="语言">语言</label><select id="c_lang"></select></div>
+      <div><label data-i18n="采样温度（0 = greedy）">采样温度（0 = greedy）</label><input id="c_temp" type="number" step="0.05" min="0" max="2" value="0.9" /></div>
+      <div><label>&nbsp;</label><button id="c_gen" data-i18n="上传并复刻">上传并复刻</button></div>
     </div>
-    <div class="status" id="c_status">等待操作</div>
+    <div class="status" id="c_status" data-i18n="等待操作">等待操作</div>
     <audio id="c_audio" controls hidden></audio>
   </section>
 
   <!-- ④ 文本转语音 -->
   <section class="panel" id="tts">
     <div class="row">
-      <div><label>预置音色</label><select id="t_spk"></select></div>
-      <div><label>语言</label><select id="t_lang"></select></div>
+      <div><label data-i18n="预置音色">预置音色</label><select id="t_spk"></select></div>
+      <div><label data-i18n="语言">语言</label><select id="t_lang"></select></div>
     </div>
-    <label>文本</label>
-    <textarea id="t_text">欢迎使用 Qwen3TTS 原生推理引擎，整条链路不依赖 Python，文本到波形全部由 C 与 CUDA 完成。</textarea>
-    <label>风格提示（可选，与预置音色叠加）</label>
-    <input id="t_instruct" placeholder="例如：语气轻快一些，语速稍快" />
+    <label data-i18n="文本">文本</label>
+    <textarea id="t_text" data-i18n="欢迎使用 Qwen3TTS 原生推理引擎，整条链路不依赖 Python，文本到波形全部由 C 与 CUDA 完成。">欢迎使用 Qwen3TTS 原生推理引擎，整条链路不依赖 Python，文本到波形全部由 C 与 CUDA 完成。</textarea>
+    <label data-i18n="风格提示（可选，与预置音色叠加）">风格提示（可选，与预置音色叠加）</label>
+    <input id="t_instruct" placeholder="例如：语气轻快一些，语速稍快" data-i18n-placeholder="例如：语气轻快一些，语速稍快" />
     <div class="row">
-      <div><label>采样温度（0 = greedy 确定性）</label><input id="t_temp" type="number" step="0.05" min="0" max="2" value="0.9" /></div>
-      <div><label>&nbsp;</label><button id="t_gen">合成语音</button></div>
-      <div><label>&nbsp;</label><button class="ghost" id="t_batch">逐句批量合成</button></div>
+      <div><label data-i18n="采样温度（0 = greedy 确定性）">采样温度（0 = greedy 确定性）</label><input id="t_temp" type="number" step="0.05" min="0" max="2" value="0.9" /></div>
+      <div><label>&nbsp;</label><button id="t_gen" data-i18n="合成语音">合成语音</button></div>
+      <div><label>&nbsp;</label><button class="ghost" id="t_batch" data-i18n="逐句批量合成">逐句批量合成</button></div>
     </div>
     <details class="advanced">
-      <summary>高级参数</summary>
+      <summary data-i18n="高级参数">高级参数</summary>
       <div class="grid-mini">
         <div><label>top_k</label><input id="t_topk" type="number" value="50" min="0" /></div>
         <div><label>top_p</label><input id="t_topp" type="number" step="0.05" value="1" min="0" max="1" /></div>
-        <div><label>重复惩罚</label><input id="t_rep" type="number" step="0.01" value="1.05" /></div>
-        <div><label>最大帧数</label><input id="t_max" type="number" value="1024" /></div>
+        <div><label data-i18n="重复惩罚">重复惩罚</label><input id="t_rep" type="number" step="0.01" value="1.05" /></div>
+        <div><label data-i18n="最大帧数">最大帧数</label><input id="t_max" type="number" value="1024" /></div>
       </div>
     </details>
-    <div class="status" id="t_status">等待操作</div>
+    <div class="status" id="t_status" data-i18n="等待操作">等待操作</div>
     <audio id="t_audio" controls hidden></audio>
     <div class="cards" id="t_cards"></div>
   </section>
@@ -196,25 +197,223 @@
   <!-- 诊断 -->
   <section class="panel" id="diag">
     <div class="kv" id="diagKv"></div>
-    <button class="ghost" id="g_refresh">刷新诊断</button>
+    <button class="ghost" id="g_refresh" data-i18n="刷新诊断">刷新诊断</button>
     <pre class="raw" id="diagRaw"></pre>
   </section>
 </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
+
+/* -------------------------------------------------------------- i18n */
+// Lightweight LongCatNative-style pattern: data-i18n attributes + I18N
+// dictionary + detectLanguage() + #btnLang. ?lang= wins over storage/system.
+const I18N = {
+  en: {
+  "参考音频只接受 ": "Reference audio must be ",
+  "参考音频文本（强烈建议填写：填了才启用 ICL 复刻）": "Reference transcript (strongly recommended: enables ICL cloning)",
+  "保存并固化音色中…（会切到 Base 模型提取参考编码，需要数秒）": "Saving and freezing voice… (switches to Base model to extract reference codes; may take seconds)",
+  "请先点击「生成候选」并选定一条候选样音——保存时用它固化音色，否则角色无法复用": "Please generate candidates first and select one sample; it is used to freeze the voice, otherwise the character cannot be reused",
+  "请先填写试听文本：它会被当作参考音频的逐字稿参与固化": "Please enter the preview text: it is used as the transcript of the reference audio for freezing",
+  "角色档案保存的是 instruct 描述 + 语言 + 模型，复用时按同样条件重建请求。": "A character profile stores the instruct text + language + model; reuse rebuilds the request with the same settings.",
+  "音色设计使用 VoiceDesign 模型，仅靠自然语言描述生成音色，不需要参考音频。": "Voice design uses the VoiceDesign model; it creates a voice from a natural-language description and needs no reference audio.",
+  "二十五岁左右的女性，声音清亮温润，语速适中偏慢，尾音略带笑意，整体给人安静可靠的感觉。": "A woman around 25, clear and warm voice, moderately slow pace, slight smile in the trailing tone, calm and dependable overall.",
+  "你好，今天想和你分享一个小小的发现。": "Hello, I would like to share a small discovery with you today.",
+  "欢迎使用 Qwen3TTS 原生推理引擎，整条链路不依赖 Python，文本到波形全部由 C 与 CUDA 完成。": "Welcome to the native Qwen3TTS inference engine. The whole pipeline is Python-free; text-to-waveform is done entirely in C and CUDA.",
+  "这道菜的关键在于火候，早了不入味，晚了就老了。": "The secret of this dish is timing: too early and it is bland, too late and it is tough.",
+  "你好，我正在用一段参考音频复刻出来的音色说话。": "Hello, I am speaking with a voice cloned from a reference audio clip.",
+  "例如：温润女声": "E.g. warm female voice",
+  "例如：语气轻快一些，语速稍快": "E.g. lighter tone, slightly faster pace",
+  "参考音频里说的那句话": "The exact sentence spoken in the reference audio",
+  "没命中 EOS 说明跑满了 max_new_tokens：这类音频通常\"停不下来\"、内容乱，不能当成功结果展示，必须明确提示，用户才有机会换参数/换文本重试。": "No EOS means max_new_tokens was exhausted: such audio usually \"never stops\" and has garbled content. It must not be shown as success; warn clearly so the user can change settings or text and retry.",
+  "有逐字稿就走 ICL：x-vector 单独复刻在 Base 上不稳定，容易出\"跑了但内容乱\"的音频": "With a transcript, use ICL: standalone x-vector cloning on Base is unstable and often produces \"finished but garbled\" audio",
+  "以后端实际落盘的名字为准（可能被过滤掉非法字符），否则复用时会找不到角色": "Use the name actually stored by the backend (invalid characters may be stripped), otherwise reuse cannot find the character",
+  "删除同名角色：保存页就能清理，不必跑到②复用音色里翻卡片。": "Delete a same-named character: clean it up on this page instead of hunting for cards in the reuse tab.",
+  "删除角色「": "Delete character \"",
+  "」？会同时删除它的固化 prompt 与参考音频。": "\"? This also deletes its frozen prompt and reference audio.",
+  "会同时删除它的固化 prompt 与参考音频。": "This also deletes its frozen prompt and reference audio.",
+  "音色更稳、更接近原声）；留空则退回 x-vector 路线。": "more stable and closer to the original); leave empty to fall back to x-vector.",
+  "或 IEEE float32），引擎内部会自动重采样到 24 kHz 并下混为单声道，建议 3–10 秒、单人、少噪声。填写参考音频文本即走 ": " or IEEE float32); the engine resamples to 24 kHz and downmixes to mono. Use 3–10 s, one speaker, little noise. Filling in the transcript enables ",
+  "可直接在②复用音色里使用": " and can be used in the \"Reuse voice\" tab",
+  "未固化：无参考音频/固化 prompt，不可复用）": " (not frozen: no reference audio / frozen prompt, cannot be reused)",
+  "角色库为空，请先在①音色设计里保存一个角色": "Character library is empty; save a character in the Voice Design tab first",
+  "角色库为空，请先保存一个角色": "Character library is empty; please save a character first",
+  "角色库为空，请先在①音色设计里保存）": "Character library is empty; save one in Voice Design first)",
+  "请先填写角色名称": "Please enter a character name",
+  "请先填写要删除的角色名称": "Please enter the name of the character to delete",
+  "请先填写提示词。": "Please enter a prompt first.",
+  "请先选择参考音频": "Please choose reference audio first",
+  "请选择参考音频": "Please choose reference audio",
+  "请先点击「生成候选」并选定一条候选样音": "Please generate candidates and select a sample first",
+  "模型下拉：只列存在的": "Model dropdown: only list available models",
+  "正在检测引擎…": "Detecting engine…",
+  "模型根目录：": "Model root: ",
+  "正在切换到 ": "Switching to ",
+  " …（需加载权重，约数秒）": " … (loading weights, a few seconds)",
+  "切换失败：": "Switch failed: ",
+  "引擎未就绪：": "Engine not ready: ",
+  "非法文件名": "Invalid file name",
+  "instruct 不能为空：音色设计需要自然语言描述": "instruct cannot be empty: voice design needs a natural-language description",
+  "refAudio 不能为空：固化角色需要参考音频": "refAudio cannot be empty: freezing a character needs reference audio",
+  "refText 不能为空：固化 ICL prompt 需要参考文本": "refText cannot be empty: freezing an ICL prompt needs a reference transcript",
+  "refAudio 不能为空：复制音色需要参考音频": "refAudio cannot be empty: cloning needs reference audio",
+  "ICL 模式必须提供 refText（参考音频逐字稿）": "ICL mode requires refText (reference transcript)",
+  "参考音频不存在: ": "Reference audio not found: ",
+  "角色不存在: ": "Character not found: ",
+  "角色不存在": "Character not found",
+  "空文件": "Empty file",
+  "响应不是 JSON": "Response is not JSON",
+  "无法连接后端：": "Cannot connect to backend: ",
+  "上传参考音频…": "Uploading reference audio…",
+  "已上传，提取音色嵌入并合成…": "Uploaded; extracting voice embedding and synthesizing…",
+  "推理中…首次加载或切换模型可能需要数秒": "Inferring… first load or model switch may take a few seconds",
+  "音色设计中…": "Designing voice…",
+  "按角色合成中…": "Synthesizing with character…",
+  "逐句合成中…": "Synthesizing sentence by sentence…",
+  "合成中…": "Synthesizing…",
+  "上传并复刻": "Upload & clone",
+  "上传参考音频": "Reference audio",
+  "生成音色样音": "Generate voice samples",
+  "用该角色朗读": "Speak with this character",
+  "逐句批量合成": "Batch synthesize by sentence",
+  "合成语音": "Synthesize speech",
+  "保存到角色库": "Save to character library",
+  "删除同名角色": "Delete same-named character",
+  "刷新诊断": "Refresh diagnostics",
+  "音色设计": "Voice design",
+  "复用音色": "Reuse voice",
+  "复制音色": "Clone voice",
+  "文本转语音": "Text to speech",
+  "环境诊断": "Diagnostics",
+  "音色描述（instruct）": "Voice description (instruct)",
+  "试听文本": "Preview text",
+  "采样温度（0 = greedy 确定性）": "Sampling temperature (0 = greedy / deterministic)",
+  "采样温度（0 = greedy）": "Sampling temperature (0 = greedy)",
+  "重复惩罚": "Repetition penalty",
+  "最大帧数": "Max frames",
+  "候选数量（1–5，生成后可试听挑选）": "Candidate count (1–5, audition and pick afterwards)",
+  "保存为角色（名称）": "Save as character (name)",
+  "选择角色": "Select character",
+  "合成文本": "Text to synthesize",
+  "语言": "Language",
+  "预置音色": "Preset voice",
+  "文本": "Text",
+  "风格提示（可选，与预置音色叠加）": "Style hint (optional, combines with preset voice)",
+  "高级参数": "Advanced",
+  "等待操作": "Waiting",
+  "显存": "VRAM",
+  "模型 key": "Model key",
+  "模型目录": "Model directory",
+  "模型": "Model",
+  "GPU": "GPU",
+  "试听": "Play",
+  "删除": "Delete",
+  "选用此候选": "Select this candidate",
+  "已选用": "Selected",
+  "候选 ": "Candidate ",
+  "第 ": "Sentence ",
+  " 句": "",
+  "句，耗时 ": " sentences, elapsed ",
+  "条候选，": " candidates, ",
+  "条未正常结束（跑满 max_new_tokens），这些候选可能异常": " candidates did not finish normally (hit max_new_tokens) and may be abnormal",
+  "完成：": "Done: ",
+  "失败：": "Failed: ",
+  "未完成：": "Incomplete: ",
+  "保存失败：": "Save failed: ",
+  "删除失败：": "Delete failed: ",
+  "已保存并固化：": "Saved and frozen: ",
+  "只保存了元数据：": "Only metadata saved: ",
+  "没有固化音色，暂不可复用": " no frozen voice; cannot be reused yet",
+  "已删除角色：": "Deleted character: ",
+  "已选用候选 ": "Selected candidate ",
+  "点击候选卡片中的按钮可选择要固化的音色。": "Click a button on a candidate card to choose the voice to freeze.",
+  "注意：有 ": "Note: ",
+  "注意：本次生成未正常结束（跑满 max_new_tokens），音频很可能异常": "Note: this generation did not finish normally (hit max_new_tokens); the audio is likely abnormal",
+  "峰值 ": "peak ",
+  "耗时 ": "elapsed ",
+  "复刻完成（": "Cloning complete (",
+  "条候选": " candidates",
+  "句": " sentences",
+  "条": " items",
+  "中文（默认）": "Chinese (default)",
+  "（当前模型无预置音色，请切到 CustomVoice）": "(No preset voices for this model; switch to CustomVoice)",
+  "（角色库为空，请先在①音色设计里保存）": "(Character library is empty; save one in Voice Design first)",
+  "（未固化，不可复用）": " (not frozen, cannot be reused)",
+  "CustomVoice · 预置音色": "CustomVoice · preset voices",
+  "VoiceDesign · 音色设计": "VoiceDesign · voice design",
+  "Base · 声音复刻底模": "Base · cloning base model",
+  "切换模型会重新加载权重": "Switching models reloads weights",
+  "当前模型无预置音色，请切到 CustomVoice）": "current model has no preset voices; switch to CustomVoice)",
+  "ICL 复刻": "ICL cloning",
+  "参考音频": "Reference audio",
+  "删除角色 ": "Delete character ",
+  "，保存角色时将使用这段样音": "; this sample will be used when saving the character",
+  "删除中…": "Deleting…"
+},
+  zh: {}
+};
+const TRANSLATIONS = Object.entries(I18N.en).sort((a, b) => b[0].length - a[0].length);
+
+function detectLanguage() {
+  const requested = new URLSearchParams(location.search).get('lang');
+  if (requested === 'zh' || requested === 'en') return requested;
+  try {
+    const saved = localStorage.getItem('q3t_lang');
+    if (saved === 'en' || saved === 'zh') return saved;
+  } catch {}
+  const sysLang = (navigator.languages && navigator.languages[0]) || navigator.language || '';
+  return /^zh\b/i.test(sysLang) ? 'zh' : 'en';
+}
+
+let lang = detectLanguage();
+function L(value) {
+  if (lang === 'zh' || typeof value !== 'string') return value;
+  let out = value;
+  for (const [zh, en] of TRANSLATIONS) {
+    if (out.includes(zh)) out = out.split(zh).join(en);
+  }
+  return out;
+}
+
+function applyLanguage() {
+  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  $('btnLang').textContent = lang === 'zh' ? 'EN' : '中文';
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const key = el.getAttribute('data-i18n');
+    if (!key) return;
+    el.textContent = L(key);
+  });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+    const key = el.getAttribute('data-i18n-placeholder');
+    if (key) el.placeholder = L(key);
+  });
+  document.querySelectorAll('[data-i18n-title]').forEach(el => {
+    const key = el.getAttribute('data-i18n-title');
+    if (key) el.title = L(key);
+  });
+  // Re-render dynamic cards / selects using the current language.
+  if (state.catalog) loadCatalog();
+  if (document.querySelector('#r_cards') && $('r_cards').children.length) refreshCharacters();
+  if ($('diagKv') && $('diagKv').children.length) refreshDoctor();
+}
+
+function toggleLanguage() {
+  lang = lang === 'zh' ? 'en' : 'zh';
+  try { localStorage.setItem('q3t_lang', lang); } catch {}
+  applyLanguage();
+}
 const state = { catalog: null, models: [], audio: {} };
 
 const modelLabels = {
-  custom_voice: 'CustomVoice · 预置音色',
-  voice_design: 'VoiceDesign · 音色设计',
-  base: 'Base · 声音复刻底模',
+  custom_voice: L('CustomVoice · 预置音色'),
+  voice_design: L('VoiceDesign · 音色设计'),
+  base: L('Base · 声音复刻底模'),
   custom_voice_small: 'CustomVoice 0.6B',
   base_small: 'Base 0.6B'
 };
 
 function setStatus(el, text, kind) {
-  el.textContent = text;
+  el.textContent = L(text);
   el.className = 'status' + (kind ? ' ' + kind : '');
 }
 
@@ -222,7 +421,7 @@ function setStatus(el, text, kind) {
 // 不能当成功结果展示，必须明确提示，用户才有机会换参数/换文本重试。
 function audioStatus(el, text, audio) {
   if (audio && audio.truncated) {
-    setStatus(el, text + '｜注意：本次生成未正常结束（跑满 max_new_tokens），音频很可能异常', 'err');
+    setStatus(el, text + L('｜注意：本次生成未正常结束（跑满 max_new_tokens），音频很可能异常'), 'err');
   } else {
     setStatus(el, text, 'ok');
   }
@@ -231,9 +430,9 @@ function audioStatus(el, text, audio) {
 async function api(path, options) {
   const res = await fetch(path, options);
   let body = null;
-  try { body = await res.json(); } catch (_) { body = { ok: false, error: '响应不是 JSON' }; }
+  try { body = await res.json(); } catch (_) { body = { ok: false, error: L('响应不是 JSON') }; }
   if (!res.ok || body.ok === false) {
-    throw new Error(body && body.error ? body.error : ('HTTP ' + res.status));
+    throw new Error(L(body && body.error ? body.error : ('HTTP ' + res.status)));
   }
   return body.data;
 }
@@ -258,7 +457,7 @@ function playInto(audioEl, url) {
 
 function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, (ch) => (
-    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'L(": '&#39;' }[ch]
   ));
 }
 
@@ -313,11 +512,11 @@ async function loadCatalog() {
   }
 
   const caps = catalog.capabilities || {};
-  const cloneTab = document.querySelector('.tab[data-tab="clone"]');
+  const cloneTab = document.querySelector('.tab[data-tab=")clone"]');
   cloneTab.classList.toggle('disabled', caps.clone === false);
   $('c_banner').style.display = caps.clone === false ? '' : 'none';
 
-  $('meta').textContent = '模型根目录：' + catalog.model_root;
+  $('meta').textContent = L('模型根目录：') + catalog.model_root;
 }
 
 async function refreshCharacters() {
@@ -328,7 +527,7 @@ async function refreshCharacters() {
   if (list.length === 0) {
     const o = document.createElement('option');
     o.value = '';
-    o.textContent = '（角色库为空，请先在①音色设计里保存）';
+    o.textContent = L('（角色库为空，请先在①音色设计里保存）');
     $('r_pick').appendChild(o);
     return;
   }
@@ -336,34 +535,34 @@ async function refreshCharacters() {
     const o = document.createElement('option');
     o.value = c.name;
     const label = c.name + ' · ' + (modelLabels[c.model_key] || c.model_key);
-    o.textContent = c.reusable ? label : (label + '（未固化，不可复用）');
+    o.textContent = c.reusable ? label : (label + L('（未固化，不可复用）'));
     $('r_pick').appendChild(o);
 
     const card = document.createElement('div');
     card.className = 'card';
     card.innerHTML = '<h4>' + escapeHtml(c.name) + '</h4><p>' + escapeHtml(c.instruct || '') +
-      (c.reusable ? '' : '　<b>（未固化：无参考音频/固化 prompt，不可复用）</b>') + '</p>';
+      (c.reusable ? '' : L('　<b>（未固化：无参考音频/固化 prompt，不可复用）</b>')) + '</p>';
     const ops = document.createElement('div');
     ops.className = 'ops';
     if (c.sample_url) {
       const b = document.createElement('button');
       b.className = 'ghost small';
-      b.textContent = '试听';
+      b.textContent = L('试听');
       b.onclick = () => playInto($('r_audio'), c.sample_url);
       ops.appendChild(b);
     }
     const d = document.createElement('button');
     d.className = 'ghost small';
-    d.textContent = '删除';
+    d.textContent = L('删除');
     d.onclick = async () => {
-      if (!confirm('删除角色 ' + c.name + ' ?')) return;
+      if (!confirm(L('删除角色 ') + c.name + ' ?')) return;
       d.disabled = true;
       try {
         await api('/api/characters/' + encodeURIComponent(c.name), { method: 'DELETE' });
         await refreshCharacters();
       } catch (e) {
         d.disabled = false;
-        setStatus($('r_status'), '删除失败：' + e.message, 'err');
+        setStatus($('r_status'), L('删除失败：') + e.message, 'err');
       }
     };
     ops.appendChild(d);
@@ -377,9 +576,9 @@ async function refreshDoctor() {
   const vram = (doc.vram_bytes / 1073741824).toFixed(2) + ' GiB';
   $('diagKv').innerHTML =
     '<div>GPU</div><div>' + doc.gpu + '</div>' +
-    '<div>显存</div><div>' + vram + '</div>' +
-    '<div>模型 key</div><div>' + doc.model_key + '</div>' +
-    '<div>模型目录</div><div>' + doc.model_dir + '</div>';
+    L('<div>显存</div><div>') + vram + '</div>' +
+    L('<div>模型 key</div><div>') + doc.model_key + '</div>' +
+    L('<div>模型目录</div><div>') + doc.model_dir + '</div>';
   $('diagRaw').textContent = JSON.stringify(doc, null, 2);
 }
 
@@ -408,7 +607,7 @@ function params(prefix) {
 
 function busy(button, statusEl, text) {
   button.disabled = true;
-  setStatus(statusEl, text || '推理中…首次加载或切换模型可能需要数秒', 'busy');
+  setStatus(statusEl, text || L('推理中…首次加载或切换模型可能需要数秒'), 'busy');
 }
 
 // ------------------------------------------------------------ ① 音色设计
@@ -418,22 +617,22 @@ function renderCandidates(items) {
   items.forEach((audio, i) => {
     const card = document.createElement('div');
     card.className = 'card';
-    card.innerHTML = '<h4>候选 ' + (i + 1) + '</h4><p>' +
-      audio.duration_s.toFixed(2) + 's · 峰值 ' + audio.peak + '</p>';
+    card.innerHTML = L('<h4>候选 ') + (i + 1) + '</h4><p>' +
+      audio.duration_s.toFixed(2) + L('s · 峰值 ') + audio.peak + '</p>';
     const a = document.createElement('audio');
     a.controls = true;
     a.src = audio.url + '?t=' + Date.now();
     card.appendChild(a);
     const pick = document.createElement('button');
     pick.className = i === 0 ? 'small' : 'ghost small';
-    pick.textContent = i === 0 ? '已选用' : '选用此候选';
+    pick.textContent = i === 0 ? L('已选用') : L('选用此候选');
     pick.onclick = () => {
       state.audio.design = audio;
       playInto($('d_audio'), audio.url);
-      [...box.querySelectorAll('button')].forEach(b => { b.className = 'ghost small'; b.textContent = '选用此候选'; });
+      [...box.querySelectorAll('button')].forEach(b => { b.className = 'ghost small'; b.textContent = L('选用此候选'); });
       pick.className = 'small';
-      pick.textContent = '已选用';
-      setStatus($('d_status'), '已选用候选 ' + (i + 1) + '，保存角色时将使用这段样音', 'ok');
+      pick.textContent = L('已选用');
+      setStatus($('d_status'), L('已选用候选 ') + (i + 1) + L('，保存角色时将使用这段样音'), 'ok');
     };
     card.appendChild(pick);
     box.appendChild(card);
@@ -446,8 +645,8 @@ function renderBatch(boxId, items) {
   items.forEach((audio, i) => {
     const card = document.createElement('div');
     card.className = 'card';
-    card.innerHTML = '<h4>第 ' + (i + 1) + ' 句</h4><p>' +
-      audio.duration_s.toFixed(2) + 's · 峰值 ' + audio.peak + '</p>';
+    card.innerHTML = L('<h4>第 ') + (i + 1) + L(' 句</h4><p>') +
+      audio.duration_s.toFixed(2) + L('s · 峰值 ') + audio.peak + '</p>';
     const a = document.createElement('audio');
     a.controls = true;
     a.src = audio.url + '?t=' + Date.now();
@@ -458,7 +657,7 @@ function renderBatch(boxId, items) {
 
 $('d_gen').onclick = async () => {
   const btn = $('d_gen');
-  busy(btn, $('d_status'), '音色设计中…');
+  busy(btn, $('d_status'), L('音色设计中…'));
   const t0 = performance.now();
   try {
     const body = Object.assign({
@@ -477,12 +676,12 @@ $('d_gen').onclick = async () => {
     renderCandidates(items);
     if (state.audio.design) playInto($('d_audio'), state.audio.design.url);
     const bad = items.filter(i => i.truncated).length;
-    setStatus($('d_status'), '完成：' + items.length + ' 条候选，' +
-      (performance.now() - t0).toFixed(0) + 'ms。点击候选卡片中的按钮可选择要固化的音色。' +
-      (bad ? '｜注意：有 ' + bad + ' 条未正常结束（跑满 max_new_tokens），这些候选可能异常' : ''),
+    setStatus($('d_status'), L('完成：') + items.length + L(' 条候选，') +
+      (performance.now() - t0).toFixed(0) + L('ms。点击候选卡片中的按钮可选择要固化的音色。') +
+      (bad ? L('｜注意：有 ') + bad + L(' 条未正常结束（跑满 max_new_tokens），这些候选可能异常') : ''),
       bad ? 'err' : 'ok');
   } catch (e) {
-    setStatus($('d_status'), '失败：' + e.message, 'err');
+    setStatus($('d_status'), L('失败：') + e.message, 'err');
   } finally {
     btn.disabled = false;
   }
@@ -490,18 +689,18 @@ $('d_gen').onclick = async () => {
 
 $('d_save').onclick = async () => {
   const name = $('d_name').value.trim();
-  if (!name) { setStatus($('d_status'), '请先填写角色名称', 'err'); return; }
+  if (!name) { setStatus($('d_status'), L('请先填写角色名称'), 'err'); return; }
   const design = state.audio.design;
   if (!design) {
-    setStatus($('d_status'), '请先点击「生成候选」并选定一条候选样音——保存时用它固化音色，否则角色无法复用', 'err');
+    setStatus($('d_status'), L('请先点击「生成候选」并选定一条候选样音——保存时用它固化音色，否则角色无法复用'), 'err');
     return;
   }
   const sampleText = $('d_text').value.trim();
   if (!sampleText) {
-    setStatus($('d_status'), '请先填写试听文本：它会被当作参考音频的逐字稿参与固化', 'err');
+    setStatus($('d_status'), L('请先填写试听文本：它会被当作参考音频的逐字稿参与固化'), 'err');
     return;
   }
-  busy($('d_save'), $('d_status'), '保存并固化音色中…（会切到 Base 模型提取参考编码，需要数秒）');
+  busy($('d_save'), $('d_status'), L('保存并固化音色中…（会切到 Base 模型提取参考编码，需要数秒）'));
   try {
     const body = {
       name,
@@ -519,12 +718,12 @@ $('d_save').onclick = async () => {
     $('d_name').value = realName;
     await refreshCharacters();
     if (saved.frozen_audio) {
-      setStatus($('d_status'), '已保存并固化：' + realName + '，可直接在②复用音色里使用', 'ok');
+      setStatus($('d_status'), L('已保存并固化：') + realName + L('，可直接在②复用音色里使用'), 'ok');
     } else {
-      setStatus($('d_status'), '只保存了元数据：' + realName + '，没有固化音色，暂不可复用', 'err');
+      setStatus($('d_status'), L('只保存了元数据：') + realName + L('，没有固化音色，暂不可复用'), 'err');
     }
   } catch (e) {
-    setStatus($('d_status'), '保存失败：' + e.message, 'err');
+    setStatus($('d_status'), L('保存失败：') + e.message, 'err');
   } finally {
     $('d_save').disabled = false;
   }
@@ -533,15 +732,15 @@ $('d_save').onclick = async () => {
 // 删除同名角色：保存页就能清理，不必跑到②复用音色里翻卡片。
 $('d_del').onclick = async () => {
   const name = $('d_name').value.trim();
-  if (!name) { setStatus($('d_status'), '请先填写要删除的角色名称', 'err'); return; }
-  if (!confirm('删除角色「' + name + '」？会同时删除它的固化 prompt 与参考音频。')) return;
-  busy($('d_del'), $('d_status'), '删除中…');
+  if (!name) { setStatus($('d_status'), L('请先填写要删除的角色名称'), 'err'); return; }
+  if (!confirm(L('删除角色「') + name + L('」？会同时删除它的固化 prompt 与参考音频。'))) return;
+  busy($('d_del'), $('d_status'), L('删除中…'));
   try {
     await api('/api/characters/' + encodeURIComponent(name), { method: 'DELETE' });
     await refreshCharacters();
-    setStatus($('d_status'), '已删除角色：' + name, 'ok');
+    setStatus($('d_status'), L('已删除角色：') + name, 'ok');
   } catch (e) {
-    setStatus($('d_status'), '删除失败：' + e.message, 'err');
+    setStatus($('d_status'), L('删除失败：') + e.message, 'err');
   } finally {
     $('d_del').disabled = false;
   }
@@ -551,8 +750,8 @@ $('d_del').onclick = async () => {
 $('r_gen').onclick = async () => {
   const btn = $('r_gen');
   const name = $('r_pick').value;
-  if (!name) { setStatus($('r_status'), '角色库为空，请先在①音色设计里保存一个角色', 'err'); return; }
-  busy(btn, $('r_status'), '按角色合成中…');
+  if (!name) { setStatus($('r_status'), L('角色库为空，请先在①音色设计里保存一个角色'), 'err'); return; }
+  busy(btn, $('r_status'), L('按角色合成中…'));
   try {
     const body = Object.assign({
       name,
@@ -563,9 +762,9 @@ $('r_gen').onclick = async () => {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     });
     playInto($('r_audio'), audio.url);
-    audioStatus($('r_status'), '完成：' + audio.duration_s.toFixed(2) + 's，' + audio.url, audio);
+    audioStatus($('r_status'), L('完成：') + audio.duration_s.toFixed(2) + 's，' + audio.url, audio);
   } catch (e) {
-    setStatus($('r_status'), '失败：' + e.message, 'err');
+    setStatus($('r_status'), L('失败：') + e.message, 'err');
   } finally {
     btn.disabled = false;
   }
@@ -574,8 +773,8 @@ $('r_gen').onclick = async () => {
 $('r_batch').onclick = async () => {
   const btn = $('r_batch');
   const name = $('r_pick').value;
-  if (!name) { setStatus($('r_status'), '角色库为空，请先保存一个角色', 'err'); return; }
-  busy(btn, $('r_status'), '逐句合成中…');
+  if (!name) { setStatus($('r_status'), L('角色库为空，请先保存一个角色'), 'err'); return; }
+  busy(btn, $('r_status'), L('逐句合成中…'));
   const t0 = performance.now();
   try {
     const body = Object.assign({
@@ -587,10 +786,10 @@ $('r_batch').onclick = async () => {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     });
     renderBatch('r_batch_cards', data.audios || []);
-    setStatus($('r_status'), '完成：' + data.count + ' 句，耗时 ' +
+    setStatus($('r_status'), L('完成：') + data.count + L(' 句，耗时 ') +
       (performance.now() - t0).toFixed(0) + 'ms', 'ok');
   } catch (e) {
-    setStatus($('r_status'), '失败：' + e.message, 'err');
+    setStatus($('r_status'), L('失败：') + e.message, 'err');
   } finally {
     btn.disabled = false;
   }
@@ -599,14 +798,14 @@ $('r_batch').onclick = async () => {
 // ------------------------------------------------------------ ③ 复制音色
 $('c_gen').onclick = async () => {
   const file = $('c_file').files[0];
-  if (!file) { setStatus($('c_status'), '请先选择参考音频', 'err'); return; }
-  busy($('c_gen'), $('c_status'), '上传参考音频…');
+  if (!file) { setStatus($('c_status'), L('请先选择参考音频'), 'err'); return; }
+  busy($('c_gen'), $('c_status'), L('上传参考音频…'));
   const t0 = performance.now();
   try {
     const form = new FormData();
     form.append('file', file);
     const uploaded = await api('/api/upload', { method: 'POST', body: form });
-    setStatus($('c_status'), '已上传，提取音色嵌入并合成…', 'busy');
+    setStatus($('c_status'), L('已上传，提取音色嵌入并合成…'), 'busy');
     const refText = $('c_reftext').value.trim();
     const audio = await api('/api/clone', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -621,11 +820,11 @@ $('c_gen').onclick = async () => {
       }, params('c')))
     });
     playInto($('c_audio'), audio.url);
-    audioStatus($('c_status'), '复刻完成（' + (refText ? 'ICL' : 'x-vector') + '）：' +
-      audio.duration_s.toFixed(2) + 's，耗时 ' +
-      (performance.now() - t0).toFixed(0) + 'ms，峰值 ' + audio.peak, audio);
+    audioStatus($('c_status'), L('复刻完成（') + (refText ? 'ICL' : 'x-vector') + '）：' +
+      audio.duration_s.toFixed(2) + L('s，耗时 ') +
+      (performance.now() - t0).toFixed(0) + L('ms，峰值 ') + audio.peak, audio);
   } catch (e) {
-    setStatus($('c_status'), '未完成：' + e.message, 'err');
+    setStatus($('c_status'), L('未完成：') + e.message, 'err');
   } finally {
     $('c_gen').disabled = false;
   }
@@ -634,7 +833,7 @@ $('c_gen').onclick = async () => {
 // ------------------------------------------------------------ ④ 文本转语音
 $('t_gen').onclick = async () => {
   const btn = $('t_gen');
-  busy(btn, $('t_status'), '合成中…');
+  busy(btn, $('t_status'), L('合成中…'));
   const t0 = performance.now();
   try {
     const body = Object.assign({
@@ -648,10 +847,10 @@ $('t_gen').onclick = async () => {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     });
     playInto($('t_audio'), audio.url);
-    setStatus($('t_status'), '完成：' + audio.duration_s.toFixed(2) + 's，耗时 ' +
-      (performance.now() - t0).toFixed(0) + 'ms，峰值 ' + audio.peak, 'ok');
+    setStatus($('t_status'), L('完成：') + audio.duration_s.toFixed(2) + L('s，耗时 ') +
+      (performance.now() - t0).toFixed(0) + L('ms，峰值 ') + audio.peak, 'ok');
   } catch (e) {
-    setStatus($('t_status'), '失败：' + e.message, 'err');
+    setStatus($('t_status'), L('失败：') + e.message, 'err');
   } finally {
     btn.disabled = false;
   }
@@ -659,7 +858,7 @@ $('t_gen').onclick = async () => {
 
 $('t_batch').onclick = async () => {
   const btn = $('t_batch');
-  busy(btn, $('t_status'), '逐句合成中…');
+  busy(btn, $('t_status'), L('逐句合成中…'));
   const t0 = performance.now();
   try {
     const body = Object.assign({
@@ -673,10 +872,10 @@ $('t_batch').onclick = async () => {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     });
     renderBatch('t_cards', data.audios || []);
-    setStatus($('t_status'), '完成：' + data.count + ' 句，耗时 ' +
+    setStatus($('t_status'), L('完成：') + data.count + L(' 句，耗时 ') +
       (performance.now() - t0).toFixed(0) + 'ms', 'ok');
   } catch (e) {
-    setStatus($('t_status'), '失败：' + e.message, 'err');
+    setStatus($('t_status'), L('失败：') + e.message, 'err');
   } finally {
     btn.disabled = false;
   }
@@ -697,7 +896,7 @@ $('g_refresh').onclick = () => refreshDoctor().catch(e => $('diagRaw').textConte
 
 $('modelSelect').onchange = async () => {
   const key = $('modelSelect').value;
-  $('meta').textContent = '正在切换到 ' + key + ' …（需加载权重，约数秒）';
+  $('meta').textContent = L('正在切换到 ') + key + L(' …（需加载权重，约数秒）');
   try {
     await api('/api/model/switch', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -706,9 +905,12 @@ $('modelSelect').onchange = async () => {
     $('engineTag').textContent = key;
     await loadCatalog();
   } catch (e) {
-    $('meta').textContent = '切换失败：' + e.message;
+    $('meta').textContent = L('切换失败：') + e.message;
   }
 };
+
+$('btnLang').addEventListener('click', toggleLanguage);
+applyLanguage();
 
 (async () => {
   try {
@@ -716,7 +918,7 @@ $('modelSelect').onchange = async () => {
     await refreshCharacters();
     await refreshDoctor();
   } catch (e) {
-    $('meta').textContent = '引擎未就绪：' + e.message;
+    $('meta').textContent = L('引擎未就绪：') + e.message;
   }
 })();
 </script>
